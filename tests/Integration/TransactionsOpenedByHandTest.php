@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
-use Illuminate\Cache\RedisStore;
-use Illuminate\Cache\Repository;
-use Illuminate\Contracts\Foundation\Application;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use RedisException;
@@ -23,16 +20,6 @@ use Throwable;
 #[Group('failover')]
 final class TransactionsOpenedByHandTest extends IntegrationTestCase
 {
-    /**
-     * @param  Application  $app
-     */
-    #[\Override]
-    protected function defineEnvironment($app): void
-    {
-        $app['config']->set('cache.prefix', 'cache:');
-        $app['config']->set('cache.stores.redis', ['driver' => 'redis', 'connection' => 'default', 'lock_connection' => 'default']);
-    }
-
     public function test_a_transaction_opened_by_hand_across_a_failover_is_raised_and_nothing_is_written(): void
     {
         $connection = $this->sentinelConnection();
@@ -102,44 +89,6 @@ final class TransactionsOpenedByHandTest extends IntegrationTestCase
     }
 
     /**
-     * A later request in the same long-lived worker opens on the master this process cached, now a replica, where
-     * RedisStore's putMany() gets READONLY inside its MULTI. Before Laravel 13.44 it opens the MULTI by hand: raised,
-     * with the transaction discarded on the replica, and the next cache call rebuilds the client on the new master.
-     * From 13.44 it queues the MULTI in idempotentPipeline(), which the connection retries on the new master.
-     */
-    public function test_put_many_on_a_stale_cached_master_is_raised_if_opened_by_hand_and_retried_if_pipelined(): void
-    {
-        // Caches 6390 as the service's master for this process.
-        $this->sentinelConnection();
-        $master = $this->failOverAndWaitForTheDemotion();
-
-        $connection = $this->sentinelConnection();
-        $this->assertSame(Servers::MASTER, $connection->client()->getPort(), 'on the stale cached address');
-        $cache = $this->cache();
-
-        if (method_exists(RedisStore::class, 'putManyViaPipeline')) {
-            $this->assertTrue($cache->putMany(['one' => 'first', 'two' => 'second'], 60));
-            $this->assertSame($master, $connection->client()->getPort());
-            $this->assertCount(1, $this->logger->warnings(), 'retried');
-            $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
-            $this->assertSame(['one' => 'first', 'two' => 'second'], $cache->many(['one', 'two']));
-
-            return;
-        }
-
-        $thrown = $this->thrownBy(fn () => $cache->putMany(['one' => 'first', 'two' => 'second'], 60));
-        $this->assertInstanceOf(RedisException::class, $thrown);
-        $this->assertStringContainsString('READONLY', $thrown->getMessage());
-        $this->assertDoesNotMatchRegularExpression('/flags=\S*x/', (string) Servers::node(Servers::MASTER)->rawCommand('CLIENT', 'LIST'), 'no transaction left open');
-        $this->assertSame([], $this->logger->warnings());
-
-        $this->assertTrue($cache->put('one', 'first', 60));
-        $this->assertSame($master, $connection->client()->getPort());
-        $this->assertSame('first', $cache->get('one'));
-        $this->assertSame([], $this->logger->warnings());
-    }
-
-    /**
      * @return iterable<string, array{Closure(PhpRedisSentinelConnection): mixed, string|null}>
      */
     public static function endedWatches(): iterable
@@ -186,14 +135,6 @@ final class TransactionsOpenedByHandTest extends IntegrationTestCase
         $this->assertSame($master, $connection->client()->getPort());
         $this->assertCount(1, $this->logger->warnings());
         $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
-    }
-
-    private function cache(): Repository
-    {
-        $cache = $this->application()['cache']->store('redis');
-        $this->assertInstanceOf(Repository::class, $cache);
-
-        return $cache;
     }
 
     /**

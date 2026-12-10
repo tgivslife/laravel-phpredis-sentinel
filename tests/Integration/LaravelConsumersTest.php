@@ -6,7 +6,6 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
 use Illuminate\Cache\RateLimiter;
-use Illuminate\Cache\RedisTaggedCache;
 use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Session\Session;
@@ -55,8 +54,7 @@ final class LaravelConsumersTest extends IntegrationTestCase
 
     /**
      * Two caches, each on a connection of its own, as two processes would hold them: one reads first after the
-     * failover, the other writes several entries, through a MULTI that RedisStore opens by hand before Laravel 13.44,
-     * and from 13.44 queues in idempotentPipeline().
+     * failover, the other writes several entries, in a MULTI that RedisStore queues in idempotentPipeline().
      */
     public function test_the_cache_held_across_a_failover_keeps_its_entries_and_locks(): void
     {
@@ -92,8 +90,8 @@ final class LaravelConsumersTest extends IntegrationTestCase
 
     /**
      * The cache's calls on several keys, each held across the failover on a connection of its own: putMany() with no
-     * TTL, deleteMultiple() and a tagged cache's many(). From Laravel 13.43 and 13.44 they send their commands in one
-     * pipeline, through getManyViaPipeline() and idempotentPipeline(); before then, one key at a time.
+     * TTL, deleteMultiple() and a tagged cache's many(), which send their commands in one pipeline, through
+     * idempotentPipeline() and getManyViaPipeline().
      */
     public function test_the_caches_calls_on_several_keys_held_across_a_failover_are_retried_on_the_new_master(): void
     {
@@ -114,9 +112,7 @@ final class LaravelConsumersTest extends IntegrationTestCase
 
         $this->assertTrue($writingCache->putMany(['three' => 'third', 'four' => 'fourth']));
         $this->assertTrue($deletingCache->deleteMultiple(['old', 'older']));
-        // Before 13.43 a tagged cache's many() reads its keys untagged, and finds nothing.
-        $tagged = method_exists(RedisTaggedCache::class, 'many') ? ['one' => 'first', 'two' => 'second'] : ['one' => null, 'two' => null];
-        $this->assertSame($tagged, $readingCache->tags(['report'])->many(['one', 'two']));
+        $this->assertSame(['one' => 'first', 'two' => 'second'], $readingCache->tags(['report'])->many(['one', 'two']));
 
         $ports = [$writing->client()->getPort(), $deleting->client()->getPort(), $reading->client()->getPort()];
         $this->assertSame([$master, $master, $master], $ports);
@@ -135,6 +131,10 @@ final class LaravelConsumersTest extends IntegrationTestCase
     public static function writesOnSeveralKeys(): iterable
     {
         // the write, then what the cache holds for its keys
+        yield 'putMany() with a TTL' => [
+            static fn (Repository $cache): bool => $cache->putMany(['one' => 'first', 'two' => 'second'], 60),
+            ['one' => 'first', 'two' => 'second'],
+        ];
         yield 'putMany() with no TTL' => [
             static fn (Repository $cache): bool => $cache->putMany(['one' => 'first', 'two' => 'second']),
             ['one' => 'first', 'two' => 'second'],
@@ -147,8 +147,8 @@ final class LaravelConsumersTest extends IntegrationTestCase
 
     /**
      * A later request in the same long-lived worker opens on the master this process cached, now a replica, where a
-     * write on several keys gets READONLY: retried on the new master, whether it is sent in one pipeline, as from
-     * Laravel 13.44, or one key at a time.
+     * write on several keys, sent in one pipeline, gets READONLY: retried on the new master. With a TTL, putMany()
+     * queues a MULTI in the pipeline.
      *
      * @param  Closure(Repository): bool  $write
      * @param  array<string, string|null>  $held

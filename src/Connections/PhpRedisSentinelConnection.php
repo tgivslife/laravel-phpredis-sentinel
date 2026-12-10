@@ -287,14 +287,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * GET each key in one pipeline, sent through pipeline(), and answer the replies in the keys' order.
      *
      * Replaces Laravel's, which RedisStore's manyViaPipeline() calls for a tagged cache's many(), and which recovers
-     * through Laravel's own retry and rebuild instead of the package's loop. Laravel added it in 13.43, so it is not
-     * marked #[\Override]: on an earlier release that is a fatal error. `$rest` takes any parameter a later release
-     * adds, so that release still loads the package; a test pins Laravel's parameters, so the change is seen.
+     * through Laravel's own retry and rebuild instead of the package's loop. `$rest` takes any parameter a later
+     * release adds, so that release still loads the package; a test pins Laravel's parameters, so the change is seen.
      *
      * @param  array<array-key, string>  $keys
      * @param  mixed  ...$rest  Ignored.
      * @return array<array-key, mixed>|false
      */
+    #[\Override]
     public function getManyViaPipeline(array $keys, mixed ...$rest)
     {
         // Untyped, as the client is.
@@ -310,13 +310,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * replies; atomic, the EXEC reply alone, which holds the results of the commands in the transaction.
      *
      * Replaces Laravel's, which RedisStore's putMany(), foreverMany() and forgetManyKeys() use, for the same reasons
-     * as getManyViaPipeline(); Laravel added it in 13.44. As under Laravel's, the callback may run more than once: a
-     * retry sends the whole pipeline again.
+     * as getManyViaPipeline(). As under Laravel's, the callback may run more than once: a retry sends the whole
+     * pipeline again.
      *
      * @param  bool  $atomic  Whether to wrap the commands in MULTI and EXEC.
      * @param  mixed  ...$rest  Ignored.
      * @return mixed
      */
+    #[\Override]
     public function idempotentPipeline(callable $callback, bool $atomic = false, mixed ...$rest)
     {
         // Untyped, as the client is.
@@ -517,10 +518,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * opening of the transaction there, and the rest of the transaction is replayed.
      *
      * Any other refusal inside a transaction opened by hand discards it, which ends a WATCH too, before it is raised.
-     * The caller's sequence ends there, and Laravel 13.33's RedisStore::putMany() has no cleanup: left open, the
-     * transaction would queue every later command on the client for good. Redis has flagged it, so its EXEC could
-     * only abort. A caller that catches the refusal and goes on queuing runs those commands outside a transaction,
-     * and its exec() answers false. A failure that does not come from Redis or phpredis leaves it to the caller.
+     * The caller's sequence ends there, and may have no cleanup, as RedisStore::putMany()'s had none before Laravel
+     * 13.44: left open, the transaction would queue every later command on the client for good. Redis has flagged
+     * it, so its EXEC could only abort. A caller that catches the refusal and goes on queuing runs those commands
+     * outside a transaction, and its exec() answers false. A failure that does not come from Redis or phpredis leaves
+     * it to the caller.
      *
      * @template TResult
      *

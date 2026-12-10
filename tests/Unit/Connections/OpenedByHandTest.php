@@ -413,7 +413,7 @@ final class OpenedByHandTest extends TestCase
 
     /**
      * A refusal that is not failover-class discards a transaction opened by hand before it is raised: the caller's
-     * sequence ends there, as Laravel 13.33's RedisStore::putMany() does with no cleanup, and left open, the
+     * sequence ends there, as RedisStore::putMany()'s did before Laravel 13.44 with no cleanup, and left open, the
      * transaction would queue every later command on the client for good. The DISCARD ends a WATCH too. The client is
      * kept.
      */

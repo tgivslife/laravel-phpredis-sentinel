@@ -309,7 +309,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * AUTH, SELECT and CLIENT SETNAME, with rules copied from Laravel 13.33's PhpRedisConnector::createClient().
+     * AUTH, SELECT and CLIENT SETNAME, with rules copied from Laravel's PhpRedisConnector::createClient().
      *
      * Replies are ignored, as in Laravel. The commands follow the local options rather than running among them,
      * which changes nothing: their arguments are never serialized, compressed or prefixed.

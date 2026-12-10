@@ -19,8 +19,8 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\LosingClient;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
 
 /**
- * getManyViaPipeline() and idempotentPipeline(), which Laravel 13.43 and 13.44 added for RedisStore's multi-key
- * methods: the connection's own run through its pipeline(), so the package's loop recovers them, not Laravel's retry.
+ * getManyViaPipeline() and idempotentPipeline(), which RedisStore's multi-key methods call: the connection's own run
+ * through its pipeline(), so the package's loop recovers them, not Laravel's retry.
  */
 final class PipelinedCacheMethodsTest extends TestCase
 {
@@ -130,24 +130,24 @@ final class PipelinedCacheMethodsTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{string, list<array{string, string, bool, mixed}>, string}>
+     * @return iterable<string, array{string, list<array{string, string, bool, mixed}>}>
      */
     public static function laravelsMethods(): iterable
     {
-        // the method, Laravel's parameters (name, type, whether optional, default), the release that added it
-        yield 'getManyViaPipeline()' => ['getManyViaPipeline', [['keys', 'array', false, null]], '13.43.0'];
-        yield 'idempotentPipeline()' => ['idempotentPipeline', [['callback', 'callable', false, null], ['atomic', 'bool', true, false]], '13.44.0'];
+        // the method, Laravel's parameters (name, type, whether optional, default)
+        yield 'getManyViaPipeline()' => ['getManyViaPipeline', [['keys', 'array', false, null]]];
+        yield 'idempotentPipeline()' => ['idempotentPipeline', [['callback', 'callable', false, null], ['atomic', 'bool', true, false]]];
     }
 
     /**
      * An override takes Laravel's parameters, then any a later release adds, ignored: with Laravel's signature alone,
      * a release that adds one would stop the package from loading. So a change to Laravel's parameters, or a return
-     * type added, fails here instead, for review. Before the release that added a method, Laravel has none.
+     * type added, fails here instead, for review.
      *
      * @param  list<array{string, string, bool, mixed}>  $parameters
      */
     #[DataProvider('laravelsMethods')]
-    public function test_an_override_takes_laravels_parameters_and_ignores_any_added_later(string $method, array $parameters, string $since): void
+    public function test_an_override_takes_laravels_parameters_and_ignores_any_added_later(string $method, array $parameters): void
     {
         $ours = (new ReflectionMethod(PhpRedisSentinelConnection::class, $method))->getParameters();
         $rest = array_pop($ours);
@@ -158,13 +158,6 @@ final class PipelinedCacheMethodsTest extends TestCase
         $this->assertNull((new ReflectionMethod(PhpRedisSentinelConnection::class, $method))->getReturnType());
 
         $installed = ltrim((string) InstalledVersions::getPrettyVersion('laravel/framework'), 'v');
-
-        if (! method_exists(PhpRedisConnection::class, $method)) {
-            $this->assertTrue(version_compare($installed, $since, '<'), "Laravel {$installed} has no {$method}(), which {$since} added");
-
-            return;
-        }
-
         $laravels = new ReflectionMethod(PhpRedisConnection::class, $method);
 
         $this->assertSame($parameters, self::describe($laravels->getParameters()), "Laravel {$installed} changed {$method}()'s parameters: review the override");

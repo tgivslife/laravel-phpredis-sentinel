@@ -208,7 +208,7 @@ final class TransactionRefusalTest extends IntegrationTestCase
     }
 
     /**
-     * Opened by hand, as Laravel 13.33's RedisStore::putMany() opens it, with no cleanup: the refusal ends the
+     * Opened by hand, as RedisStore::putMany() opened it before Laravel 13.44, with no cleanup: the refusal ends the
      * caller's sequence, and the transaction left open would queue every later command on the client for good.
      */
     public function test_a_transaction_opened_by_hand_and_refused_is_discarded(): void

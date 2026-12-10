@@ -652,7 +652,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
     }
 
     /**
-     * Laravel 13.33's rules, from PhpRedisConnector::createClient().
+     * Laravel's rules, from PhpRedisConnector::createClient().
      *
      * @param  array<string, mixed>  $settings
      * @param  list<list<mixed>>  $calls

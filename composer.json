@@ -26,9 +26,9 @@
         "ext-ctype": "*",
         "ext-filter": "*",
         "ext-redis": "^6.3",
-        "illuminate/contracts": "^13.33",
-        "illuminate/redis": "^13.33",
-        "illuminate/support": "^13.33",
+        "illuminate/contracts": "^13.46",
+        "illuminate/redis": "^13.46",
+        "illuminate/support": "^13.46",
         "psr/log": "^1.0 || ^2.0 || ^3.0"
     },
     "require-dev": {

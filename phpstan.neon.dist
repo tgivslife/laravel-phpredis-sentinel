@@ -7,11 +7,3 @@ parameters:
         - src
     tmpDir: build/phpstan
     checkMissingOverrideMethodAttribute: true
-    ignoreErrors:
-        -
-            # Laravel added them in 13.43 and 13.44: on an earlier release #[\Override] would be a fatal error, and
-            # this error does not occur, so its ignore goes unmatched.
-            identifier: method.missingOverride
-            message: '#::(getManyViaPipeline|idempotentPipeline)\(\) overrides#'
-            path: src/Connections/PhpRedisSentinelConnection.php
-            reportUnmatched: false

@@ -31,11 +31,11 @@ final class LaravelLostConnectionParityTest extends TestCase
     private const array EXCLUDED = [
         'Error processing response from Redis node' => [
             'reason' => 'raised by RedisCluster only; a Sentinel connection never is one',
-            'since' => '13.33.0',
+            'since' => '13.46.0',
         ],
         "Can't communicate with any node in the cluster" => [
             'reason' => 'raised by RedisCluster only; a Sentinel connection never is one',
-            'since' => '13.36.0',
+            'since' => '13.46.0',
         ],
     ];
 
