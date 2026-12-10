@@ -7,8 +7,10 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 use Closure;
 use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Foundation\Application;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use RedisException;
+use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 use Throwable;
 
@@ -123,6 +125,55 @@ final class TransactionsOpenedByHandTest extends IntegrationTestCase
         $this->assertSame($master, $connection->client()->getPort());
         $this->assertSame('first', $cache->get('one'));
         $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection): mixed, string|null}>
+     */
+    public static function endedWatches(): iterable
+    {
+        // the transaction, what it raises
+        yield 'EXEC raised, a script error reply' => [static function (PhpRedisSentinelConnection $c): mixed {
+            $c->watch('k');
+            $c->multi();
+            $c->eval("return redis.error_reply('CUSTOM boom')", 0);
+
+            return $c->exec();
+        }, 'CUSTOM boom'];
+        yield 'EXEC sent in a pipeline by hand' => [static function (PhpRedisSentinelConnection $c): mixed {
+            $c->watch('k');
+            $c->pipeline();
+            $c->multi();
+            $c->get('k');
+            $c->exec();
+
+            return $c->exec();
+        }, null];
+    }
+
+    /**
+     * An EXEC ends a WATCH whatever its reply, and one queued in a pipeline by hand ends it when the pipeline is
+     * sent: after either, a failover-class failure is retried as any other. On a stale cached master, the next
+     * write's READONLY is retried on the new master.
+     *
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $transaction
+     */
+    #[DataProvider('endedWatches')]
+    public function test_a_watch_an_exec_ended_holds_back_no_retry($transaction, ?string $raised): void
+    {
+        // Caches 6390 as the service's master for this process; a cache hit runs no role check.
+        $this->sentinelConnection();
+        $master = $this->failOverAndWaitForTheDemotion();
+
+        $connection = $this->sentinelConnection();
+        $this->assertSame(Servers::MASTER, $connection->client()->getPort(), 'on the stale cached address, its socket open');
+
+        $this->assertSame($raised, $this->thrownBy(fn () => $transaction($connection))?->getMessage());
+
+        $this->assertTrue($connection->set('k', 'v'), 'retried');
+        $this->assertSame($master, $connection->client()->getPort());
+        $this->assertCount(1, $this->logger->warnings());
+        $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
     }
 
     private function cache(): Repository

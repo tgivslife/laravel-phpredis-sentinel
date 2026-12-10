@@ -68,6 +68,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     private bool $watching = false;
 
     /**
+     * Whether the pipeline open by hand holds a transaction's EXEC, queued after the last WATCH: sending it ends that
+     * WATCH.
+     */
+    private bool $watchEndsWithPipeline = false;
+
+    /**
      * The pipeline pipeline() handed back open, in phpredis the client itself, until the connection sees it sent.
      *
      * @var Redis|null Untyped, as Laravel's `$client` property is.
@@ -120,10 +126,13 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * from the cached address and retries there, which would charge extra connects to the deadline without ever
      * rediscovering the master.
      *
-     * Keeps track of WATCH: UNWATCH ends it, and so do a transaction's EXEC and DISCARD, but not a pipeline's, and so
-     * does a closed socket, which each attempt checks for.
+     * Keeps track of WATCH: UNWATCH ends it, and so do a transaction's EXEC, whatever its reply, and DISCARD, but not
+     * a pipeline's, and so does a closed socket, which each attempt checks for. A transaction's EXEC queued in a
+     * pipeline opened by hand ends it when the pipeline is sent, unless a WATCH was queued after it.
      * A WATCH queued in a pipeline counts as soon as it is queued, since the server runs it with the pipeline. One
-     * queued in a transaction, which Redis refuses, counts too, until the transaction ends.
+     * queued in a transaction, which Redis refuses, counts too, until the transaction ends. A transaction queued on
+     * phpredis directly, in a pipeline() callback say, is not seen: the WATCH it ends still counts, holding back the
+     * retries of later commands until the connection sees one end.
      *
      * The EXEC of a pipeline opened by hand that fails, or answers false, may leave replies unread: see
      * giveUpOutOfStep(). Laravel's command events are dispatched before that, so a listener that runs a command on
@@ -149,11 +158,19 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 $this->giveUpOutOfStep($client);
             }
 
+            // A transaction's EXEC or DISCARD ends a WATCH even when raised. A pipeline's leaves the socket closed or
+            // lost, which ends it too, as openedByHand() finds.
+            if ($endsTransaction) {
+                $this->watching = false;
+            }
+
             throw $exception;
         }
 
         // Inside a pipeline, a transaction's EXEC is only queued, and phpredis hands back the client.
-        if ($sendsPipeline && $result !== $client) {
+        $queued = $sendsPipeline && $result === $client;
+
+        if ($sendsPipeline && ! $queued) {
             $this->handedOut = null;
 
             if ($result === false) {
@@ -162,9 +179,18 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         if ($name === 'watch' && $result !== false) {
+            // Not one an EXEC queued before it ends.
             $this->watching = true;
-        } elseif ($name === 'unwatch' || $endsTransaction) {
+            $this->watchEndsWithPipeline = false;
+        } elseif ($queued) {
+            $this->watchEndsWithPipeline = true;
+        } elseif ($name === 'unwatch' || $endsTransaction || ($sendsPipeline && $this->watchEndsWithPipeline)) {
             $this->watching = false;
+        }
+
+        if ($mode === Redis::PIPELINE && ! $queued) {
+            // Sent or dropped, the pipeline has no EXEC left.
+            $this->watchEndsWithPipeline = false;
         }
 
         return $result;

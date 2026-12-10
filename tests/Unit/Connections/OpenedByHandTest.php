@@ -145,6 +145,40 @@ final class OpenedByHandTest extends TestCase
             $c->watch('k');
             $c->exec();
         }, true];
+        yield 'after a transaction by hand in a pipeline by hand, sent' => [static function (PhpRedisSentinelConnection $c): void {
+            $c->watch('k');
+            $c->pipeline();
+            $c->multi();
+            $c->set('k', 'v');
+            $c->exec();
+            $c->exec();
+        }, true];
+        yield 'after a transaction by hand in a pipeline by hand, not yet sent' => [static function (PhpRedisSentinelConnection $c): void {
+            $c->watch('k');
+            $c->pipeline();
+            $c->multi();
+            $c->set('k', 'v');
+            $c->exec();
+        }, false];
+        yield 'after a WATCH queued after a transaction in a pipeline by hand, sent' => [static function (PhpRedisSentinelConnection $c): void {
+            $c->pipeline();
+            $c->multi();
+            $c->set('k', 'v');
+            $c->exec();
+            $c->watch('k');
+            $c->exec();
+        }, false];
+        yield 'after a pipeline by hand holding a transaction, dropped, and another sent' => [static function (PhpRedisSentinelConnection $c): void {
+            $c->watch('k');
+            $c->pipeline();
+            $c->multi();
+            $c->set('k', 'v');
+            $c->exec();
+            $c->discard();
+            $c->pipeline();
+            $c->set('k', 'v');
+            $c->exec();
+        }, false];
     }
 
     /**
@@ -169,6 +203,25 @@ final class OpenedByHandTest extends TestCase
             $this->assertSame([], $this->logger->warnings());
             $this->assertTrue($this->isStale($connection));
         }
+    }
+
+    /**
+     * An EXEC ends a WATCH whatever its reply: one raised with the socket still up, from a script's error reply say,
+     * leaves nothing watched.
+     */
+    public function test_an_exec_raised_on_an_open_socket_ends_the_watch(): void
+    {
+        $client = new LosingClient($failure = new RedisException('CUSTOM boom'), 'exec', errorReply: true);
+        $connection = $this->connection($client, new LosingClient(null));
+
+        $connection->watch('k');
+        $connection->multi();
+        $connection->set('k', 'v');
+
+        $this->assertSame($failure, $this->thrownBy(fn () => $connection->exec()));
+        $this->assertTrue($client->connected);
+        $this->assertFalse($this->isWatching($connection));
+        $this->assertFalse($this->isStale($connection));
     }
 
     public function test_a_watch_given_up_with_its_client_does_not_hold_back_the_next_clients_retries(): void
