@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use Illuminate\Cache\RedisStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -102,10 +103,11 @@ final class TransactionsOpenedByHandTest extends IntegrationTestCase
 
     /**
      * A later request in the same long-lived worker opens on the master this process cached, now a replica, where
-     * RedisStore's putMany() gets READONLY inside its MULTI: raised, with the transaction discarded on the replica, and
-     * the next cache call rebuilds the client on the new master.
+     * RedisStore's putMany() gets READONLY inside its MULTI. Before Laravel 13.44 it opens the MULTI by hand: raised,
+     * with the transaction discarded on the replica, and the next cache call rebuilds the client on the new master.
+     * From 13.44 it queues the MULTI in idempotentPipeline(), which the connection retries on the new master.
      */
-    public function test_put_many_on_a_stale_cached_master_is_raised_and_the_transaction_discarded(): void
+    public function test_put_many_on_a_stale_cached_master_is_raised_if_opened_by_hand_and_retried_if_pipelined(): void
     {
         // Caches 6390 as the service's master for this process.
         $this->sentinelConnection();
@@ -114,6 +116,16 @@ final class TransactionsOpenedByHandTest extends IntegrationTestCase
         $connection = $this->sentinelConnection();
         $this->assertSame(Servers::MASTER, $connection->client()->getPort(), 'on the stale cached address');
         $cache = $this->cache();
+
+        if (method_exists(RedisStore::class, 'putManyViaPipeline')) {
+            $this->assertTrue($cache->putMany(['one' => 'first', 'two' => 'second'], 60));
+            $this->assertSame($master, $connection->client()->getPort());
+            $this->assertCount(1, $this->logger->warnings(), 'retried');
+            $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
+            $this->assertSame(['one' => 'first', 'two' => 'second'], $cache->many(['one', 'two']));
+
+            return;
+        }
 
         $thrown = $this->thrownBy(fn () => $cache->putMany(['one' => 'first', 'two' => 'second'], 60));
         $this->assertInstanceOf(RedisException::class, $thrown);

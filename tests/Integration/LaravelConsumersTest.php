@@ -6,11 +6,13 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
 use Illuminate\Cache\RateLimiter;
+use Illuminate\Cache\RedisTaggedCache;
 use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Queue\Jobs\RedisJob;
 use Illuminate\Queue\RedisQueue;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Redis;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
@@ -20,9 +22,10 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
  * Laravel's cache, rate limiter, session and queue on a Sentinel connection, across SENTINEL FAILOVER.
  *
  * They reach Redis only through the connection, so each is checked the way it is used: the cache, the rate limiter and
- * the queue held across the failover, as a long-running process holds them; the session by a later request in the same
- * long-lived worker, such as Octane's, which opens a new connection on the master the process cached (under php-fpm
- * the cache lasts one request). A worker's blocking pop runs in a forked child.
+ * the queue held across the failover, as a long-running process holds them; the session, and the cache's writes on
+ * several keys, by a later request in the same long-lived worker, such as Octane's, which opens a new connection on
+ * the master the process cached (under php-fpm the cache lasts one request). A worker's blocking pop runs in a forked
+ * child.
  */
 #[Group('failover')]
 final class LaravelConsumersTest extends IntegrationTestCase
@@ -52,7 +55,8 @@ final class LaravelConsumersTest extends IntegrationTestCase
 
     /**
      * Two caches, each on a connection of its own, as two processes would hold them: one reads first after the
-     * failover, the other writes several entries, through a MULTI that RedisStore opens by hand.
+     * failover, the other writes several entries, through a MULTI that RedisStore opens by hand before Laravel 13.44,
+     * and from 13.44 queues in idempotentPipeline().
      */
     public function test_the_cache_held_across_a_failover_keeps_its_entries_and_locks(): void
     {
@@ -84,6 +88,90 @@ final class LaravelConsumersTest extends IntegrationTestCase
 
         $this->assertSame([$master, $master], [$reading->client()->getPort(), $writing->client()->getPort()]);
         $this->assertCount(2, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
+    }
+
+    /**
+     * The cache's calls on several keys, each held across the failover on a connection of its own: putMany() with no
+     * TTL, deleteMultiple() and a tagged cache's many(). From Laravel 13.43 and 13.44 they send their commands in one
+     * pipeline, through getManyViaPipeline() and idempotentPipeline(); before then, one key at a time.
+     */
+    public function test_the_caches_calls_on_several_keys_held_across_a_failover_are_retried_on_the_new_master(): void
+    {
+        $writing = $this->request();
+        $writingCache = $this->cache();
+        $deleting = $this->request();
+        $deletingCache = $this->cache();
+        $reading = $this->request();
+        $readingCache = $this->cache();
+
+        $this->assertTrue($readingCache->tags(['report'])->put('one', 'first', 60));
+        $this->assertTrue($readingCache->tags(['report'])->put('two', 'second', 60));
+        $this->assertTrue($deletingCache->putMany(['old' => 'x', 'older' => 'y'], 60));
+        $this->assertFalse($writingCache->has('three'), 'held: open on the old master');
+        $this->assertOnBothReplicas($reading);
+
+        $master = $this->failOverAndWaitForTheDemotion();
+
+        $this->assertTrue($writingCache->putMany(['three' => 'third', 'four' => 'fourth']));
+        $this->assertTrue($deletingCache->deleteMultiple(['old', 'older']));
+        // Before 13.43 a tagged cache's many() reads its keys untagged, and finds nothing.
+        $tagged = method_exists(RedisTaggedCache::class, 'many') ? ['one' => 'first', 'two' => 'second'] : ['one' => null, 'two' => null];
+        $this->assertSame($tagged, $readingCache->tags(['report'])->many(['one', 'two']));
+
+        $ports = [$writing->client()->getPort(), $deleting->client()->getPort(), $reading->client()->getPort()];
+        $this->assertSame([$master, $master, $master], $ports);
+        $this->assertCount(3, $this->logger->warnings(), 'one for each connection');
+
+        $this->assertSame(
+            ['three' => 'third', 'four' => 'fourth', 'old' => null, 'older' => null],
+            $readingCache->many(['three', 'four', 'old', 'older']),
+        );
+        $this->assertSame(-1, Servers::node($master)->ttl('cache:three'), 'written with no TTL');
+    }
+
+    /**
+     * @return iterable<string, array{Closure(Repository): bool, array<string, string|null>}>
+     */
+    public static function writesOnSeveralKeys(): iterable
+    {
+        // the write, then what the cache holds for its keys
+        yield 'putMany() with no TTL' => [
+            static fn (Repository $cache): bool => $cache->putMany(['one' => 'first', 'two' => 'second']),
+            ['one' => 'first', 'two' => 'second'],
+        ];
+        yield 'deleteMultiple()' => [
+            static fn (Repository $cache): bool => $cache->deleteMultiple(['one', 'two']),
+            ['one' => null, 'two' => null],
+        ];
+    }
+
+    /**
+     * A later request in the same long-lived worker opens on the master this process cached, now a replica, where a
+     * write on several keys gets READONLY: retried on the new master, whether it is sent in one pipeline, as from
+     * Laravel 13.44, or one key at a time.
+     *
+     * @param  Closure(Repository): bool  $write
+     * @param  array<string, string|null>  $held
+     */
+    #[DataProvider('writesOnSeveralKeys')]
+    public function test_a_write_on_several_keys_on_a_stale_cached_master_is_retried_on_the_new_master(Closure $write, array $held): void
+    {
+        // Caches 6390 as the service's master for this process.
+        $earlier = $this->request();
+        $this->assertTrue($this->cache()->putMany(['one' => 'old', 'two' => 'old'], 60));
+        $this->assertOnBothReplicas($earlier);
+
+        $master = $this->failOverAndWaitForTheDemotion();
+
+        $later = $this->request();
+        $this->assertSame(Servers::MASTER, $later->client()->getPort(), 'on the stale cached address');
+        $cache = $this->cache();
+
+        $this->assertTrue($write($cache));
+        $this->assertSame($master, $later->client()->getPort());
+        $this->assertCount(1, $this->logger->warnings(), 'retried');
+        $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
+        $this->assertSame($held, $cache->many(['one', 'two']));
     }
 
     /**

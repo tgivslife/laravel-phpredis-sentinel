@@ -85,6 +85,7 @@ final class LosingClient
      *                                                           the client that made it, in order.
      * @param  bool  $thrown  Whether phpredis throws the failure; it answers an error reply starting `ERR`, other
      *                        than `ERR AUTH`, with false.
+     * @param  list<mixed>  $replies  What an exec() that ends a pipeline or transaction answers.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -93,6 +94,7 @@ final class LosingClient
         private int $passes = 0,
         private readonly ?ArrayObject $log = null,
         private readonly bool $thrown = true,
+        private readonly array $replies = [],
     ) {}
 
     /**
@@ -213,7 +215,7 @@ final class LosingClient
         $this->mode = Redis::ATOMIC;
         $this->nestedTransactions = 0;
 
-        return $method === 'exec' ? [] : true;
+        return $method === 'exec' ? $this->replies : true;
     }
 
     private function answer(string $method): mixed

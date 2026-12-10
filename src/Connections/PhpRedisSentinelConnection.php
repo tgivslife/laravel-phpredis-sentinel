@@ -249,7 +249,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * Without a callback, the client is handed back in pipeline mode; one sent on phpredis directly is checked at the
      * connection's next operation: see reclaimHandedOut().
      *
-     * @return Redis|array<array-key, mixed>
+     * @param  (callable(Redis): mixed)|null  $callback
+     * @return Redis|array<array-key, mixed>|false
+     *
+     * @phpstan-return ($callback is null ? Redis : array<array-key, mixed>|false)
      */
     #[\Override]
     public function pipeline(?callable $callback = null)
@@ -263,7 +266,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * The package's own, not Laravel's, as pipeline() is. With a callback, the transaction ends in EXEC or DISCARD,
      * and so does any WATCH before it.
      *
-     * @return Redis|array<array-key, mixed>
+     * @param  (callable(Redis): mixed)|null  $callback
+     * @return Redis|array<array-key, mixed>|false
+     *
+     * @phpstan-return ($callback is null ? Redis : array<array-key, mixed>|false)
      */
     #[\Override]
     public function transaction(?callable $callback = null)
@@ -275,6 +281,58 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 $this->watching = false;
             }
         }
+    }
+
+    /**
+     * GET each key in one pipeline, sent through pipeline(), and answer the replies in the keys' order.
+     *
+     * Replaces Laravel's, which RedisStore's manyViaPipeline() calls for a tagged cache's many(), and which recovers
+     * through Laravel's own retry and rebuild instead of the package's loop. Laravel added it in 13.43, so it is not
+     * marked #[\Override]: on an earlier release that is a fatal error. `$rest` takes any parameter a later release
+     * adds, so that release still loads the package; a test pins Laravel's parameters, so the change is seen.
+     *
+     * @param  array<array-key, string>  $keys
+     * @param  mixed  ...$rest  Ignored.
+     * @return array<array-key, mixed>|false
+     */
+    public function getManyViaPipeline(array $keys, mixed ...$rest)
+    {
+        // Untyped, as the client is.
+        return $this->pipeline(static function ($pipeline) use ($keys): void {
+            foreach ($keys as $key) {
+                $pipeline->get($key);
+            }
+        });
+    }
+
+    /**
+     * Run the callback in one pipeline, sent through pipeline(), inside MULTI and EXEC when atomic, and answer the
+     * replies; atomic, the EXEC reply alone, which holds the results of the commands in the transaction.
+     *
+     * Replaces Laravel's, which RedisStore's putMany(), foreverMany() and forgetManyKeys() use, for the same reasons
+     * as getManyViaPipeline(); Laravel added it in 13.44. As under Laravel's, the callback may run more than once: a
+     * retry sends the whole pipeline again.
+     *
+     * @param  bool  $atomic  Whether to wrap the commands in MULTI and EXEC.
+     * @param  mixed  ...$rest  Ignored.
+     * @return mixed
+     */
+    public function idempotentPipeline(callable $callback, bool $atomic = false, mixed ...$rest)
+    {
+        // Untyped, as the client is.
+        $results = $this->pipeline(static function ($pipeline) use ($callback, $atomic): void {
+            if ($atomic) {
+                $pipeline->multi();
+            }
+
+            $callback($pipeline);
+
+            if ($atomic) {
+                $pipeline->exec();
+            }
+        });
+
+        return $atomic && is_array($results) ? end($results) : $results;
     }
 
     /**
@@ -385,7 +443,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  Redis  $opened  What pipeline() or multi() handed back, in phpredis the client itself; untyped, as the
      *                         client is.
      * @param  bool  $pipelined  Whether pipeline() opened it, so that its EXEC sends everything queued.
-     * @return Redis|array<array-key, mixed>
+     * @return Redis|array<array-key, mixed>|false
      */
     private function runOpened($opened, ?callable $callback, bool $pipelined = false)
     {

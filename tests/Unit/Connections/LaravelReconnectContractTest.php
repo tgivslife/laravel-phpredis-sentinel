@@ -63,10 +63,12 @@ final class LaravelReconnectContractTest extends TestCase
             'executeRaw' => static fn (PhpRedisSentinelConnection $c): mixed => $c->executeRaw(['PING']),
             'flushdb' => static fn (PhpRedisSentinelConnection $c): mixed => $c->flushdb(),
             'get' => static fn (PhpRedisSentinelConnection $c): mixed => $c->get('k'),
+            'getManyViaPipeline' => static fn (PhpRedisSentinelConnection $c): mixed => $c->getManyViaPipeline(['a', 'b']),
             'hmget' => static fn (PhpRedisSentinelConnection $c): mixed => $c->hmget('h', 'f'),
             'hmset' => static fn (PhpRedisSentinelConnection $c): mixed => $c->hmset('h', ['f' => 'v']),
             'hscan' => static fn (PhpRedisSentinelConnection $c): mixed => $c->hscan('h', 0),
             'hsetnx' => static fn (PhpRedisSentinelConnection $c): mixed => $c->hsetnx('h', 'f', 'v'),
+            'idempotentPipeline' => static fn (PhpRedisSentinelConnection $c): mixed => $c->idempotentPipeline(static fn (object $p): mixed => $p->setex('k', 60, 'v'), atomic: true),
             'lrem' => static fn (PhpRedisSentinelConnection $c): mixed => $c->lrem('l', 1, 'v'),
             'mget' => static fn (PhpRedisSentinelConnection $c): mixed => $c->mget(['a', 'b']),
             'pipeline' => static fn (PhpRedisSentinelConnection $c): mixed => $c->pipeline(static fn (object $p): mixed => $p->set('k', 'v')),
@@ -139,7 +141,7 @@ final class LaravelReconnectContractTest extends TestCase
     public static function lostConnections(): iterable
     {
         foreach (array_keys(self::networkCalls()) as $method) {
-            $failAts = in_array($method, ['pipeline', 'transaction'], true) ? [null, 'exec'] : [null];
+            $failAts = in_array($method, ['getManyViaPipeline', 'idempotentPipeline', 'pipeline', 'transaction'], true) ? [null, 'exec'] : [null];
 
             foreach ($failAts as $failAt) {
                 foreach (LaravelLostConnectionMessages::fragments() as $fragment) {
