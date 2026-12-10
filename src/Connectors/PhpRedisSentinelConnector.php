@@ -223,8 +223,9 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
             'connect',
         );
 
+        // Read as sendSetupCommands() reads it, from the merge every client is built from.
         return new PhpRedisSentinelConnection(
-            $client, $connector, self::withoutDiscoveryKeys($config), $policy, $this->logger,
+            $client, $connector, self::withoutDiscoveryKeys($config), $policy, $this->logger, ! empty($merged['name']),
         );
     }
 

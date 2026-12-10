@@ -68,6 +68,13 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     private bool $watching = false;
 
     /**
+     * The pipeline pipeline() handed back open, in phpredis the client itself, until the connection sees it sent.
+     *
+     * @var Redis|null Untyped, as Laravel's `$client` property is.
+     */
+    private $handedOut = null;
+
+    /**
      * While withoutSerializationOrCompression() runs, the phpredis options it turned off, keyed by option, with the
      * values to restore; a client that replaces the current one mid-callback gets them turned off too.
      *
@@ -90,6 +97,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  array<string, mixed>  $config  The connection configuration, discovery keys already stripped.
      * @param  SentinelRetryPolicy  $retryPolicy  The failover budget shared with the connector.
      * @param  LoggerInterface  $logger  Receives the warning when a scan restarts from the start cursor.
+     * @param  bool  $named  Whether its clients get a name (CLIENT SETNAME), as `name` in the configuration they are
+     *                       built from says.
      */
     public function __construct(
         $client,
@@ -97,6 +106,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         array $config,
         private readonly SentinelRetryPolicy $retryPolicy,
         private readonly LoggerInterface $logger,
+        private readonly bool $named = false,
     ) {
         parent::__construct($client, $connector, $config);
 
@@ -115,6 +125,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * A WATCH queued in a pipeline counts as soon as it is queued, since the server runs it with the pipeline. One
      * queued in a transaction, which Redis refuses, counts too, until the transaction ends.
      *
+     * The EXEC of a pipeline opened by hand that fails, or answers false, may leave replies unread: see
+     * giveUpOutOfStep(). Laravel's command events are dispatched before that, so a listener that runs a command on
+     * this connection would read them, unless the pipeline came from pipeline(), whose client every operation checks
+     * first: see reclaimHandedOut().
+     *
      * @param  string  $method
      * @param  array<array-key, mixed>  $parameters
      */
@@ -122,11 +137,29 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     public function command($method, array $parameters = [])
     {
         $name = strtolower($method);
-        $endsTransaction = in_array($name, ['exec', 'discard'], true)
-            && ! $this->clientIsStale
-            && $this->client->getMode() === Redis::MULTI;
+        $mode = in_array($name, ['exec', 'discard'], true) && ! $this->clientIsStale ? $this->client->getMode() : Redis::ATOMIC;
+        $endsTransaction = $mode === Redis::MULTI;
+        $sendsPipeline = $name === 'exec' && $mode === Redis::PIPELINE;
+        $client = $this->client;
 
-        $result = $this->dispatch($method, $parameters);
+        try {
+            $result = $this->dispatch($method, $parameters);
+        } catch (Throwable $exception) {
+            if ($sendsPipeline) {
+                $this->giveUpOutOfStep($client);
+            }
+
+            throw $exception;
+        }
+
+        // Inside a pipeline, a transaction's EXEC is only queued, and phpredis hands back the client.
+        if ($sendsPipeline && $result !== $client) {
+            $this->handedOut = null;
+
+            if ($result === false) {
+                $this->giveUpOutOfStep($client);
+            }
+        }
 
         if ($name === 'watch' && $result !== false) {
             $this->watching = true;
@@ -187,12 +220,15 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * The package's own, not Laravel's, which retries opening and rebuilds the client from the cached address after
      * a failed EXEC: its recovery hooks are never reached. A retry re-runs the whole pipeline.
      *
+     * Without a callback, the client is handed back in pipeline mode; one sent on phpredis directly is checked at the
+     * connection's next operation: see reclaimHandedOut().
+     *
      * @return Redis|array<array-key, mixed>
      */
     #[\Override]
     public function pipeline(?callable $callback = null)
     {
-        return $this->retryOnFailure(fn () => $this->runOpened($this->client->pipeline(), $callback));
+        return $this->retryOnFailure(fn () => $this->runOpened($this->client->pipeline(), $callback, pipelined: true));
     }
 
     /**
@@ -316,27 +352,49 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * has ended it already, and is not discarded: after a read error phpredis would reconnect to the client's
      * address, after a failover the old master, and send its AUTH and SELECT there.
      *
+     * A pipeline whose EXEC fails, or answers false, may leave replies unread: see giveUpOutOfStep(). Only one that
+     * is still a pipeline when its EXEC runs: the callback may have sent it, through a nested pipeline(), or dropped
+     * it, through a nested transaction() that failed, and EXEC then answers false without reaching the server.
+     *
      * @param  Redis  $opened  What pipeline() or multi() handed back, in phpredis the client itself; untyped, as the
      *                         client is.
+     * @param  bool  $pipelined  Whether pipeline() opened it, so that its EXEC sends everything queued.
      * @return Redis|array<array-key, mixed>
      */
-    private function runOpened($opened, ?callable $callback)
+    private function runOpened($opened, ?callable $callback, bool $pipelined = false)
     {
         if ($callback === null) {
+            // Sent on phpredis directly, its EXEC never reaches command(): see reclaimHandedOut().
+            if ($pipelined) {
+                $opened->clearLastError();
+                $this->handedOut = $opened;
+            }
+
             return $opened;
         }
+
+        $sends = false;
 
         try {
             $callback($opened);
 
-            return $opened->exec();
+            $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
+            $result = $opened->exec();
         } catch (Throwable $exception) {
             if ($opened->getMode() !== Redis::ATOMIC) {
                 self::bestEffort(fn () => $opened->discard());
+            } elseif ($sends) {
+                $this->giveUpOutOfStep($opened, retried: $this->retryPolicy->isRetryable($exception));
             }
 
             throw $exception;
         }
+
+        if ($result === false && $sends) {
+            $this->giveUpOutOfStep($opened);
+        }
+
+        return $result;
     }
 
     /**
@@ -367,6 +425,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * Under a deadline, every attempt, the first included, runs with the read timeout cut to what is left.
      * A blocking pop's attempts run with their wait plus headroom instead, the deadline moved later by the wait.
      * A stale client rebuilt on the way in that spent the deadline doing so ends the operation before the command runs.
+     * Before any of it, a pipeline handed back open and since sent is looked at: see reclaimHandedOut().
      *
      * An attempt that starts inside a transaction, pipeline or WATCH opened by hand is not retried, nor is one that
      * fails because phpredis lost a WATCH with the connection. The client is abandoned and the failure raised as it
@@ -390,6 +449,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         ?float $wait = null,
         bool $opensTransaction = false,
     ): mixed {
+        $this->reclaimHandedOut();
+
         $startedOn = $this->client;
         $failedOn = null;
 
@@ -573,8 +634,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Use a freshly built client from now on.
      *
-     * The old client is never closed explicitly: its socket may be a persistent one another connection shares, and
-     * dropping it is enough.
+     * The old client is not closed here: its socket may be a persistent one another connection shares, and dropping
+     * it is enough. One that may hold unread replies is closed first, whatever its socket: see giveUpOutOfStep().
      *
      * The new client has no WATCH. Every path here has cleared the flag already, since a watching client is given up
      * on rather than retried; clearing it again keeps that true of any path added later.
@@ -619,6 +680,76 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
 
         $this->watching = false;
         $this->clientIsStale = true;
+    }
+
+    /**
+     * Give up on a client whose pipeline's EXEC failed, or answered false, with its socket still up: it may hold
+     * replies phpredis never read, which later commands would read as their own.
+     *
+     * Inside a pipeline, phpredis reads a transaction's replies expecting QUEUED for each command and stops at the
+     * first refusal, raised (NOREPLICAS, READONLY) or answered with false (an error reply starting ERR), leaving the
+     * rest on the socket. So the client is closed, best-effort: phpredis reconnects it on its next command, to a
+     * socket with nothing left on it, sending AUTH and SELECT again but not CLIENT SETNAME.
+     *
+     * The close is all it needs. A failure the loop retries is rediscovered from before the retry, and a rediscovery
+     * that fails leaves the client in use, as after any other command; flagged, it would be rebuilt again before the
+     * retry, where a second failure would end the operation or spend the attempt. A budget that runs out flags it in
+     * the loop. Otherwise the master is still the same, and the client is flagged for the next operation to rebuild,
+     * if the connection still holds it, only to get its name back.
+     *
+     * A persistent socket is closed too. With phpredis's pooling turned off, every persistent client with the same
+     * host and persistent ID uses one socket, and closing it crashes PHP on another's next command, as phpredis's own
+     * close after a read error does; left open, its unread replies would outlive the connection, read by every later
+     * one with that persistent ID.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     * @param  bool  $retried  Whether the retry loop takes the failure on, rediscovering first.
+     */
+    private function giveUpOutOfStep($client, bool $retried = false): void
+    {
+        if (! $client->isConnected()) {
+            return;
+        }
+
+        self::bestEffort(fn () => $client->close());
+
+        if (! $retried && $this->named && $client === $this->client) {
+            $this->clientIsStale = true;
+        }
+    }
+
+    /**
+     * Give up on the pipeline pipeline() handed back open, if it has since been sent on phpredis directly and met an
+     * error reply.
+     *
+     * Sent that way, its EXEC never reaches command(), so the connection reads phpredis's last error, cleared when
+     * the pipeline was handed back, at its next operation; one still open is left to the checks for what was opened
+     * by hand. Any error reply counts, though only a refused transaction leaves replies unread: a needless close
+     * costs a reconnect.
+     */
+    private function reclaimHandedOut(): void
+    {
+        $handedOut = $this->handedOut;
+
+        if ($handedOut === null) {
+            return;
+        }
+
+        if ($handedOut !== $this->client) {
+            $this->handedOut = null;
+
+            return;
+        }
+
+        if ($handedOut->getMode() !== Redis::ATOMIC) {
+            return;
+        }
+
+        $this->handedOut = null;
+
+        if ($handedOut->getLastError() !== null) {
+            $this->giveUpOutOfStep($handedOut);
+        }
     }
 
     /**

@@ -18,9 +18,12 @@ use Throwable;
  * It keeps phpredis's mode: `multi()` and `pipeline()` hand back the client itself and change the mode, a `multi()`
  * inside a pipeline leaves it a pipeline, `exec()` ends the innermost, a transaction's EXEC inside a pipeline being
  * only queued, and `discard()` ends them all, as phpredis drops the whole pipeline. Queued commands hand back the
- * client too. The failure closes the socket and ends the mode, as a lost connection does, unless it is an error
- * reply (`$errorReply`), which leaves both as they were. `close()` closes the socket too, and the next network call
- * that answers opens it again, as phpredis reconnects on the next command.
+ * client too. With neither open, `exec()` and `discard()` answer false without reaching the server, as phpredis's do.
+ * The failure closes the socket and ends the mode, as a lost connection does, unless it is an error reply
+ * (`$errorReply`), which leaves both as they were, and becomes the last error; one to `exec()` still ends the mode,
+ * as phpredis ends the pipeline or transaction whatever its reply. A failure phpredis does not throw (`$thrown`
+ * false) is answered with false. `close()` closes the socket too, and the next network call that answers opens it
+ * again, as phpredis reconnects on the next command.
  *
  * Clients given one log (`$log`) append each network call to it, with themselves, the failing call included, so the
  * order of calls across a client and its replacement shows.
@@ -62,12 +65,26 @@ final class LosingClient
     private int $nestedTransactions = 0;
 
     /**
+     * The calls that reached the server, in order, lower-cased.
+     *
+     * @var list<string>
+     */
+    private array $network = [];
+
+    /**
+     * What getLastError() answers: the last error reply, until clearLastError().
+     */
+    private ?string $lastError = null;
+
+    /**
      * @param  Throwable|null  $failure  What the first network call throws; null for a client that never fails.
      * @param  string|null  $failAt  Fail the first call to this method instead of the first network call.
      * @param  bool  $errorReply  Whether the failure is an error reply, leaving the socket open and the mode as it was.
      * @param  int  $passes  How many calls to $failAt answer before the one that fails.
      * @param  ArrayObject<int, array{self, string}>|null  $log  Shared with other clients: each network call, with
      *                                                           the client that made it, in order.
+     * @param  bool  $thrown  Whether phpredis throws the failure; it answers an error reply starting `ERR`, other
+     *                        than `ERR AUTH`, with false.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -75,6 +92,7 @@ final class LosingClient
         private readonly bool $errorReply = false,
         private int $passes = 0,
         private readonly ?ArrayObject $log = null,
+        private readonly bool $thrown = true,
     ) {}
 
     /**
@@ -84,10 +102,7 @@ final class LosingClient
      */
     public function sent(): array
     {
-        return array_values(array_filter(
-            $this->calls,
-            static fn (string $method): bool => ! in_array($method, self::LOCAL, true) && ! str_starts_with($method, '_'),
-        ));
+        return $this->network;
     }
 
     /**
@@ -102,10 +117,15 @@ final class LosingClient
             return $this->answerLocally($method, $arguments);
         }
 
+        if (in_array($method, ['exec', 'discard'], true) && $this->mode === Redis::ATOMIC) {
+            return false;
+        }
+
+        $this->network[] = $method;
         $this->log?->append([$this, $method]);
 
         if ($this->failure !== null && ($this->failAt === null || $this->failAt === $method) && $this->passes-- <= 0) {
-            $this->throwFailure($this->failure);
+            return $this->fail($method, $this->failure);
         }
 
         $this->connected = true;
@@ -128,30 +148,44 @@ final class LosingClient
             $this->connected = false;
         }
 
+        if ($method === 'clearlasterror') {
+            $this->lastError = null;
+        }
+
         return match ($method) {
             'getoption' => ($arguments[0] ?? null) === Redis::OPT_READ_TIMEOUT ? 2.0 : 0,
             'getmode' => $this->mode,
             'isconnected' => $this->connected,
-            'getlasterror' => null,
+            'getlasterror' => $this->lastError,
             default => true,
         };
     }
 
     /**
-     * Throw the failure, once. A lost connection closes the socket and ends the mode; an error reply leaves both.
+     * Fail, once: throw the failure, or answer false for one phpredis does not throw. A lost connection closes the
+     * socket and ends the mode; an error reply leaves both, except at `exec()`, which ends the mode.
      */
-    private function throwFailure(Throwable $failure): never
+    private function fail(string $method, Throwable $failure): false
     {
         $this->failure = null;
         $this->failed = true;
 
         if (! $this->errorReply) {
             $this->connected = false;
+        } else {
+            $this->lastError = $failure->getMessage();
+        }
+
+        if (! $this->errorReply || $method === 'exec') {
             $this->mode = Redis::ATOMIC;
             $this->nestedTransactions = 0;
         }
 
-        throw $failure;
+        if ($this->thrown) {
+            throw $failure;
+        }
+
+        return false;
     }
 
     private function open(string $method): self

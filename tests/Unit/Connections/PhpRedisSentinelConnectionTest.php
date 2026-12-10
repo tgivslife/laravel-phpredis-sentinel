@@ -253,6 +253,12 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                         // Asked only after exec() failed: a lost connection, which ends the pipeline.
                         return Redis::ATOMIC;
                     }
+
+                    public function isConnected(): bool
+                    {
+                        // Asked only after exec() failed: a lost connection, which closes the socket.
+                        return false;
+                    }
                 };
             }
 

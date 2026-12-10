@@ -687,6 +687,39 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $this->assertArrayNotHasKey('options', $client, 'the options are merged in, not passed nested');
     }
 
+    /**
+     * @return array<string, array{array<string, mixed>, array<string, mixed>, bool}>
+     */
+    public static function nameSettings(): array
+    {
+        return [
+            // the connection's own settings, the global options, whether its clients are named
+            'unset' => [[], [], false],
+            'empty' => [['name' => ''], [], false],
+            'on the connection' => [['name' => 'worker'], [], true],
+            'in the connection options' => [['options' => ['name' => 'worker']], [], true],
+            'in the global options' => [[], ['name' => 'worker'], true],
+            'the connection options over the global ones' => [['options' => ['name' => '']], ['name' => 'worker'], false],
+        ];
+    }
+
+    /**
+     * The connection knows whether its clients are named, from the merge they are built from: a client closed after
+     * a pipeline's failed EXEC reconnects without its name, and is rebuilt only for that.
+     *
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('nameSettings')]
+    public function test_the_connection_knows_whether_its_clients_are_named(array $settings, array $options, bool $named): void
+    {
+        $connection = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+            ->connect($this->config('s1:26379', $settings), $options);
+
+        $this->assertSame($named, in_array(['client', 'SETNAME', 'worker'], $this->clients[0]->calls, true), 'as the client was built');
+        $this->assertSame($named, (new ReflectionProperty($connection, 'named'))->getValue($connection));
+    }
+
     public function test_connect_falls_back_to_fresh_discovery_when_the_cached_master_is_dead(): void
     {
         $config = $this->config('s1:26379');
