@@ -432,6 +432,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * came. transaction()'s own MULTI gives its failures the lost-WATCH message too, so that check is left to the
      * opening of the transaction there, and the rest of the transaction is replayed.
      *
+     * Any other refusal inside a transaction opened by hand discards it, which ends a WATCH too, before it is raised.
+     * The caller's sequence ends there, and Laravel 13.33's RedisStore::putMany() has no cleanup: left open, the
+     * transaction would queue every later command on the client for good. Redis has flagged it, so its EXEC could
+     * only abort. A caller that catches the refusal and goes on queuing runs those commands outside a transaction,
+     * and its exec() answers false. A failure that does not come from Redis or phpredis leaves it to the caller.
+     *
      * @template TResult
      *
      * @param  callable(): TResult  $callback  The client operation.
@@ -473,6 +479,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                             $this->abandonClient();
 
                             throw new UnretriedFailure($exception);
+                        }
+
+                        // Opened by hand: transaction() discards its own before the failure gets here.
+                        if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
+                            self::bestEffort(fn () => $client->discard());
+                            $this->watching = false;
                         }
 
                         throw $exception;

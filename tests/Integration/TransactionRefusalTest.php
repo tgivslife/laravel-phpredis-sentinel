@@ -6,6 +6,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
@@ -17,7 +18,8 @@ use Throwable;
  *
  * Inside a pipeline, phpredis reads the transaction's replies expecting QUEUED for each command and stops at the
  * first refusal, leaving the rest on the socket, where every later command would read an earlier one's reply. The
- * connection gives that client up, so its next commands get their own replies.
+ * connection gives that client up, so its next commands get their own replies. Opened by hand, the transaction is
+ * discarded before the refusal is raised, so the client is not left queuing every later command.
  *
  * `min-replicas-to-write` above the replicas the master has makes it refuse every write with NOREPLICAS, a refusal
  * the package does not retry. A demoted master refuses with READONLY, which it retries.
@@ -203,6 +205,36 @@ final class TransactionRefusalTest extends IntegrationTestCase
         } finally {
             ini_set('redis.pconnect.pooling_enabled', (string) $previous);
         }
+    }
+
+    /**
+     * Opened by hand, as Laravel 13.33's RedisStore::putMany() opens it, with no cleanup: the refusal ends the
+     * caller's sequence, and the transaction left open would queue every later command on the client for good.
+     */
+    public function test_a_transaction_opened_by_hand_and_refused_is_discarded(): void
+    {
+        $connection = $this->sentinelConnection();
+        $this->assertTrue($connection->set('before', 'kept'));
+        $id = $connection->client()->client('ID');
+
+        $thrown = $this->refusingWrites(fn (): ?Throwable => $this->thrownBy(static function () use ($connection): void {
+            $connection->multi();
+            $connection->setex('one', 60, '1');
+            $connection->setex('two', 60, '2');
+            $connection->exec();
+        }));
+
+        $this->assertInstanceOf(RedisException::class, $thrown);
+        $this->assertStringStartsWith('NOREPLICAS', $thrown->getMessage());
+        $this->assertSame(Redis::ATOMIC, $connection->client()->getMode());
+        $this->assertDoesNotMatchRegularExpression('/flags=\S*x/', (string) Servers::node(Servers::MASTER)->rawCommand('CLIENT', 'LIST', 'ID', (string) $id), 'not in MULTI on the server');
+
+        $this->assertTrue($connection->set('after', 'fresh'), 'answered, not queued');
+        $this->assertSame('kept', $connection->get('before'));
+        $this->assertSame('fresh', $connection->get('after'));
+        $this->assertSame(0, Servers::node(Servers::MASTER)->exists('one', 'two'), 'nothing written');
+        $this->assertSame($id, $connection->client()->client('ID'), 'the client kept');
+        $this->assertSame([], $this->logger->warnings());
     }
 
     /**

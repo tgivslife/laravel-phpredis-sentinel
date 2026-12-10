@@ -359,11 +359,55 @@ final class OpenedByHandTest extends TestCase
     }
 
     /**
-     * A failure that is not failover-class leaves what was opened alone, for the caller to end.
+     * A refusal that is not failover-class discards a transaction opened by hand before it is raised: the caller's
+     * sequence ends there, as Laravel 13.33's RedisStore::putMany() does with no cleanup, and left open, the
+     * transaction would queue every later command on the client for good. The DISCARD ends a WATCH too. The client is
+     * kept.
      */
-    public function test_a_failure_that_is_not_failover_class_leaves_the_transaction_open(): void
+    public function test_a_refusal_that_is_not_failover_class_discards_a_transaction_opened_by_hand(): void
     {
-        $client = new LosingClient($failure = new RedisException('ERR syntax error'), 'setex', errorReply: true);
+        $client = new LosingClient($failure = new RedisException('NOREPLICAS Not enough good replicas to write.'), 'setex', errorReply: true);
+        $connection = $this->connection($client, new LosingClient(null));
+
+        $connection->watch('k');
+        $connection->multi();
+
+        $this->assertSame($failure, $this->thrownBy(fn () => $connection->setex('k', 60, 'v')));
+        $this->assertSame(['watch', 'multi', 'setex', 'discard'], $client->sent());
+        $this->assertSame(Redis::ATOMIC, $client->mode);
+        $this->assertFalse($this->isWatching($connection), 'ended by the DISCARD');
+        $this->assertFalse($this->isStale($connection));
+        $this->assertSame([], $this->refreshes);
+
+        $this->assertTrue($connection->set('next', '1'), 'answered, not queued');
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * A WATCH opened by hand, with no transaction, is left in force by a refusal that is not failover-class: nothing
+     * queues, and the caller may still end it.
+     */
+    public function test_a_refusal_that_is_not_failover_class_leaves_a_watch_opened_by_hand(): void
+    {
+        $client = new LosingClient($failure = new RedisException('NOREPLICAS Not enough good replicas to write.'), 'set', errorReply: true);
+        $connection = $this->connection($client, new LosingClient(null));
+
+        $connection->watch('k');
+
+        $this->assertSame($failure, $this->thrownBy(fn () => $connection->set('k', 'v')));
+        $this->assertSame(['watch', 'set'], $client->sent());
+        $this->assertNotContains('discard', $client->calls);
+        $this->assertTrue($this->isWatching($connection));
+        $this->assertFalse($this->isStale($connection));
+    }
+
+    /**
+     * A failure that does not come from Redis or phpredis, a listener's say, leaves the transaction to the caller:
+     * Redis has queued the command, and an EXEC could still succeed.
+     */
+    public function test_a_failure_that_does_not_come_from_redis_leaves_the_transaction_open(): void
+    {
+        $client = new LosingClient($failure = new LogicException('A listener failed.'), 'setex', errorReply: true);
         $connection = $this->connection($client, new LosingClient(null));
 
         $connection->multi();
@@ -981,5 +1025,10 @@ final class OpenedByHandTest extends TestCase
     private function isStale(PhpRedisSentinelConnection $connection): bool
     {
         return (bool) (new ReflectionProperty($connection, 'clientIsStale'))->getValue($connection);
+    }
+
+    private function isWatching(PhpRedisSentinelConnection $connection): bool
+    {
+        return (bool) (new ReflectionProperty($connection, 'watching'))->getValue($connection);
     }
 }
