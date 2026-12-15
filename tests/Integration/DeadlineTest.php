@@ -32,7 +32,7 @@ final class DeadlineTest extends IntegrationTestCase
      * How far past the deadline a give-up may come: an attempt or a probe under way when it passes is cut to what is
      * left, but not below a millisecond, and the failing work is refused connects, a millisecond each.
      * Measured, it comes before the deadline (1.77 s of 2 s): the loop starts no retry delay that would outlive it.
-     * On a hung server it comes with the deadline, 10 ms past it at most: the last wait is cut to end there.
+     * On a hung server it comes with the deadline, up to 0.11 s past it: the last wait is cut to end there.
      */
     private const float OVERSHOOT_SECONDS = 0.5;
 
@@ -117,7 +117,8 @@ final class DeadlineTest extends IntegrationTestCase
     }
 
     /**
-     * Three probes of 1.5 s against a 2 s deadline: the second is cut to what the first left, the third not started.
+     * Three probes of 1.5 s against a 2 s deadline: the second is cut to what the first left. The third is not started,
+     * or gets a millisecond when the second ends just before the deadline, so only the time is asserted.
      */
     public function test_hung_sentinels_are_probed_no_longer_than_the_deadline(): void
     {
@@ -128,10 +129,6 @@ final class DeadlineTest extends IntegrationTestCase
         );
 
         $this->assertInstanceOf(SentinelDiscoveryException::class, $failure);
-        $this->assertStringContainsString(
-            Servers::HOST.':'.Servers::SENTINELS[2].' (not tried: the recovery deadline was spent)',
-            $failure->getMessage(),
-        );
         $this->assertEndedByTheDeadline($seconds);
     }
 
