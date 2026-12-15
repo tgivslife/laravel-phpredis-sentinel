@@ -159,6 +159,11 @@ final class SentinelRetryPolicyTest extends TestCase
             // vendor's handling, so missing it here would be an outright regression rather than a gap.
             'vendor parity' => 'Error while reading line from the server',
             'matched without regard to case' => 'CONNECTION REFUSED by peer',
+            // The C library words the errors of a connect: glibc (Debian) and musl (Alpine) differ (phpredis 6.3).
+            'unanswered connect on glibc' => 'Connection timed out',
+            'unanswered connect on musl' => 'Operation timed out',
+            'unreachable host on glibc' => 'No route to host',
+            'unreachable host on musl' => 'Host is unreachable',
             // Windows words a refused and an unanswered connect its own way (phpredis 6.3, Windows 11).
             'refused connect on Windows' => 'No connection could be made because the target machine actively refused it',
             'unanswered connect on Windows' => 'A connection attempt failed because the connected party did not properly '

@@ -47,6 +47,8 @@ final class SentinelRetryPolicy
      *
      * `instance state changed` is the `UNBLOCKED` error a demoted master gives its blocked clients.
      * `actively refused` and `did not properly respond` are how Windows words a refused and an unanswered connect.
+     * On Linux the C library words them: an unanswered connect is `connection timed out` on glibc (Debian) and
+     * `operation timed out` on musl (Alpine), an unreachable host `no route to host` and `host is unreachable`.
      *
      * `NOREPLICAS` is left out on purpose: after a failover the new master has no replica until the old one
      * resyncs, which outlasts any budget, so retrying would only add the deadline to every write.
@@ -66,10 +68,13 @@ final class SentinelRetryPolicy
         'error while reading',
         'failed while reconnecting',
         'getaddrinfo',
+        'host is unreachable',
         'instance state changed',
         'is loading the dataset in memory',
         'masterdown',
         'name or service not known',
+        'no route to host',
+        'operation timed out',
         'php_network_getaddresses',
         'read error on connection',
         'readonly',
