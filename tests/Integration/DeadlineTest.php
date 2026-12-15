@@ -5,12 +5,17 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
  * A killed master's failover takes the sentinels about 6 s to name a replica (down-after 5 s, then the election).
  * A shorter budget fails the operation visibly and within its bounds, and the operation after the election succeeds.
+ *
+ * A killed server refuses at once, so there the loop alone keeps the deadline. A paused one accepts and never answers:
+ * every wait on it lasts its whole timeout unless the package cuts it to what the deadline has left.
  */
 final class DeadlineTest extends IntegrationTestCase
 {
@@ -27,6 +32,7 @@ final class DeadlineTest extends IntegrationTestCase
      * How far past the deadline a give-up may come: an attempt or a probe under way when it passes is cut to what is
      * left, but not below a millisecond, and the failing work is refused connects, a millisecond each.
      * Measured, it comes before the deadline (1.77 s of 2 s): the loop starts no retry delay that would outlive it.
+     * On a hung server it comes with the deadline, 10 ms past it at most: the last wait is cut to end there.
      */
     private const float OVERSHOOT_SECONDS = 0.5;
 
@@ -64,6 +70,69 @@ final class DeadlineTest extends IntegrationTestCase
         $master = $this->waitForTheElection();
 
         $this->assertSame($master, $this->sentinelConnection(self::SHORT_DEADLINE)->client()->getPort());
+    }
+
+    /**
+     * @return iterable<string, array{float}>
+     */
+    public static function waitsThatOutlastTheDeadline(): iterable
+    {
+        // the read timeout, in seconds
+        yield 'the command, longer than the whole deadline' => [5.0];
+        yield 'the role check, longer than what the first attempt and the delay left' => [1.5];
+    }
+
+    #[DataProvider('waitsThatOutlastTheDeadline')]
+    public function test_a_held_connection_on_a_hung_master_gives_up_by_the_deadline_and_then_recovers(float $readTimeout): void
+    {
+        $connection = $this->sentinelConnection(['read_timeout' => $readTimeout] + self::SHORT_DEADLINE);
+        $this->assertTrue($connection->ping());
+
+        Servers::pause(Servers::MASTER);
+        [$seconds, $failure] = $this->timed(fn () => $connection->set('during', '1'));
+
+        $this->assertInstanceOf(SentinelFailoverException::class, $failure);
+        $this->assertEndedByTheDeadline($seconds);
+
+        // Its socket to the hung master is still open: going back to it would wait out another read timeout.
+        $master = $this->waitForTheElection();
+        [$seconds, $failure] = $this->timed(fn () => $this->assertTrue($connection->set('after', '1')));
+
+        $this->assertNull($failure);
+        $this->assertSame($master, $connection->client()->getPort());
+        $this->assertLessThan(1.0, $seconds);
+    }
+
+    public function test_a_connection_opened_on_a_hung_master_gives_up_by_the_deadline(): void
+    {
+        Servers::pause(Servers::MASTER);
+
+        // The master accepts the connection and never answers the SELECT.
+        [$seconds, $failure] = $this->timed(
+            fn () => $this->sentinelConnection(['read_timeout' => 5.0, 'database' => 1] + self::SHORT_DEADLINE),
+        );
+
+        $this->assertInstanceOf(SentinelFailoverException::class, $failure);
+        $this->assertEndedByTheDeadline($seconds);
+    }
+
+    /**
+     * Three probes of 1.5 s against a 2 s deadline: the second is cut to what the first left, the third not started.
+     */
+    public function test_hung_sentinels_are_probed_no_longer_than_the_deadline(): void
+    {
+        Servers::pause(...Servers::SENTINELS);
+
+        [$seconds, $failure] = $this->timed(
+            fn () => $this->sentinelConnection(['sentinel_timeout' => 1.5] + self::SHORT_DEADLINE),
+        );
+
+        $this->assertInstanceOf(SentinelDiscoveryException::class, $failure);
+        $this->assertStringContainsString(
+            Servers::HOST.':'.Servers::SENTINELS[2].' (not tried: the recovery deadline was spent)',
+            $failure->getMessage(),
+        );
+        $this->assertEndedByTheDeadline($seconds);
     }
 
     /**
@@ -129,7 +198,7 @@ final class DeadlineTest extends IntegrationTestCase
     /**
      * Run the code, returning how long it took in seconds and what it threw, or null.
      *
-     * @return array{float, ?SentinelFailoverException}
+     * @return array{float, SentinelFailoverException|SentinelDiscoveryException|null}
      */
     private function timed(Closure $code): array
     {
@@ -138,7 +207,7 @@ final class DeadlineTest extends IntegrationTestCase
         try {
             $code();
             $failure = null;
-        } catch (SentinelFailoverException $exception) {
+        } catch (SentinelFailoverException|SentinelDiscoveryException $exception) {
             $failure = $exception;
         }
 
