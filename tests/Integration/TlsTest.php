@@ -28,6 +28,8 @@ final class TlsTest extends IntegrationTestCase
 
     private const int TLS_MASTER = 6490;
 
+    private const int TLS_REPLICA = 6491;
+
     /** @var list<int> */
     private const array TLS_SENTINELS = [26490, 26491, 26492];
 
@@ -122,6 +124,29 @@ final class TlsTest extends IntegrationTestCase
 
         $this->expectException(SentinelDiscoveryException::class);
         $this->tlsConnection(['sentinel_context' => $elsewhere]);
+    }
+
+    /**
+     * A TLS master that hangs accepts the connection and never answers the handshake, so opening fails before any
+     * command is sent. It is retried as any other hang is, until the sentinels name the replica they elected.
+     */
+    public function test_a_connection_opened_while_the_master_hangs_opens_on_the_new_master(): void
+    {
+        Servers::pause(self::TLS_MASTER);
+
+        try {
+            $connection = $this->tlsConnection([
+                'timeout' => 1.0, 'retry_attempts' => 100, 'retry_delay' => 250, 'retry_deadline' => 15_000,
+            ]);
+
+            $this->assertSame(self::TLS_REPLICA, $connection->client()->getPort());
+            $this->assertTrue($connection->set('after', 'the failover'));
+        } finally {
+            Servers::resetTls();
+        }
+
+        $this->assertNotSame([], $this->logger->warnings());
+        $this->assertStringContainsString('SSL: Handshake timed out', $this->logger->warnings()[0]);
     }
 
     /**

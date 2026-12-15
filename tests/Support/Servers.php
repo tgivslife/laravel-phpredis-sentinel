@@ -39,11 +39,18 @@ final class Servers
     private const array SERVICES = ['redis-1', 'redis-2', 'redis-3', 'sentinel-1', 'sentinel-2', 'sentinel-3'];
 
     /**
+     * The servers of the `tls` profile, without `certs`, which only generates their certificates.
+     */
+    private const array TLS_SERVICES = ['redis-tls-1', 'redis-tls-2', 'sentinel-tls-1', 'sentinel-tls-2', 'sentinel-tls-3'];
+
+    /**
      * The servers' services, by port.
      */
     private const array PORT_SERVICES = [
         6390 => 'redis-1', 6391 => 'redis-2', 6392 => 'redis-3',
         26390 => 'sentinel-1', 26391 => 'sentinel-2', 26392 => 'sentinel-3',
+        6490 => 'redis-tls-1', 6491 => 'redis-tls-2',
+        26490 => 'sentinel-tls-1', 26491 => 'sentinel-tls-2', 26492 => 'sentinel-tls-3',
     ];
 
     private const float TIMEOUT = 0.5;
@@ -326,7 +333,25 @@ final class Servers
             'Starting the TLS servers',
             150,
             '--profile', 'tls', 'up', '--detach', '--no-deps', '--wait', '--wait-timeout', '90',
-            'certs', 'redis-tls-1', 'redis-tls-2', 'sentinel-tls-1', 'sentinel-tls-2', 'sentinel-tls-3',
+            'certs', ...self::TLS_SERVICES,
+        );
+    }
+
+    /**
+     * Recreate the TLS-only servers, with 6490 as the master again, and wait until they are healthy. Nothing checks
+     * their state before a test, so one that stops, pauses or fails them over calls this when it ends.
+     *
+     * Without `certs`: new certificates would not be the ones the running test has read.
+     *
+     * @throws RuntimeException When Docker fails or the servers are not healthy within 90 seconds.
+     */
+    public static function resetTls(): void
+    {
+        self::compose(
+            'Resetting the TLS servers',
+            150,
+            '--profile', 'tls', 'up', '--detach', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '90',
+            ...self::TLS_SERVICES,
         );
     }
 
@@ -389,7 +414,7 @@ final class Servers
         self::compose(
             ucfirst($command).' '.implode(', ', $ports),
             $seconds,
-            $command,
+            '--profile', 'tls', $command,
             ...array_map(static fn (int $port): string => self::PORT_SERVICES[$port], $ports),
         );
     }

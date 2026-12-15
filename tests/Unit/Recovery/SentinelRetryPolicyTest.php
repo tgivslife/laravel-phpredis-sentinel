@@ -186,6 +186,16 @@ final class SentinelRetryPolicyTest extends TestCase
         $this->assertFalse($policy->isRetryable(new ErrorException('Undefined array key "host"')));
     }
 
+    public function test_a_tls_handshake_that_times_out_is_retryable_and_one_the_server_closes_is_not(): void
+    {
+        // PHP's own warnings while phpredis connects, which Laravel's error handler turns into ErrorException.
+        $policy = $this->policy();
+
+        $this->assertTrue($policy->isRetryable(new ErrorException('Redis::connect(): SSL: Handshake timed out')));
+        // Names no cause: a server that refuses the TLS setup reads the same, and a retry would not change that.
+        $this->assertFalse($policy->isRetryable(new ErrorException('Redis::connect(): Failed to enable crypto')));
+    }
+
     public function test_application_errors_are_not_retryable(): void
     {
         $policy = $this->policy();

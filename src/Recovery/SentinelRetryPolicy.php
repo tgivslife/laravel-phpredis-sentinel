@@ -49,6 +49,8 @@ final class SentinelRetryPolicy
      * `actively refused` and `did not properly respond` are how Windows words a refused and an unanswered connect.
      * On Linux the C library words them: an unanswered connect is `connection timed out` on glibc (Debian) and
      * `operation timed out` on musl (Alpine), an unreachable host `no route to host` and `host is unreachable`.
+     * `handshake timed out` is PHP's, for a server that accepts a TLS connection and then hangs. One that closes it
+     * reads `Failed to enable crypto`, left out: it names no cause, and a refused TLS setup reads the same.
      *
      * `NOREPLICAS` is left out on purpose: after a failover the new master has no replica until the old one
      * resyncs, which outlasts any budget, so retrying would only add the deadline to every write.
@@ -68,6 +70,7 @@ final class SentinelRetryPolicy
         'error while reading',
         'failed while reconnecting',
         'getaddrinfo',
+        'handshake timed out',
         'host is unreachable',
         'instance state changed',
         'is loading the dataset in memory',
