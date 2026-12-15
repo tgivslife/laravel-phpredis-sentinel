@@ -43,6 +43,8 @@ use ReflectionMethod;
  * - createClient() and establishConnection() still send nothing to the server before the connector's own AUTH,
  *   SELECT and CLIENT SETNAME (it strips password, database and name first), and createClient() still applies
  *   max_retries right after connecting, which the connector's zero relies on;
+ * - PhpRedisConnector::connect(), which retries a connect lost to a dropped connection once, is still replaced
+ *   whole by the package's connector, so that retry never runs on a Sentinel connection;
  * - RedisManager::connector() still consults a custom creator first, and connect() still gets the parsed connection
  *   block plus the merged options.
  */
@@ -51,7 +53,7 @@ final class LaravelFingerprintTest extends TestCase
     /**
      * The laravel/framework release the fingerprints were reviewed against.
      */
-    private const string REVIEWED_LARAVEL = '13.46.0';
+    private const string REVIEWED_LARAVEL = '13.47.0';
 
     /**
      * The RedisManager methods the provider relies on.
@@ -105,20 +107,20 @@ final class LaravelFingerprintTest extends TestCase
         'PhpRedisConnection::executeRaw' => '400d2183c80b6120',
         'PhpRedisConnection::flushdb' => '327fa0aae3bef2a9',
         'PhpRedisConnection::get' => 'cd9e9f2cb7edd2e8',
-        'PhpRedisConnection::getManyViaPipeline' => '09b4c6a2a3555680',
+        'PhpRedisConnection::getManyViaPipeline' => '048fdf0eb7f283cd',
         'PhpRedisConnection::hmget' => 'fd21e60475e9e1ac',
         'PhpRedisConnection::hmset' => '2b67007626ebfd87',
         'PhpRedisConnection::hscan' => 'ee50e7ea441b3000',
         'PhpRedisConnection::hsetnx' => '8e97bd4e6ffa7a4d',
-        'PhpRedisConnection::idempotentPipeline' => '764fed5eb46a4942',
+        'PhpRedisConnection::idempotentPipeline' => '9a99696043458503',
         'PhpRedisConnection::lrem' => '4ab0f2087f04d717',
         'PhpRedisConnection::lz4Compressed' => '20532bf51ae09d81',
         'PhpRedisConnection::lzfCompressed' => '39fecfcf0e814823',
         'PhpRedisConnection::mget' => 'b1e75870cad10839',
-        'PhpRedisConnection::pack' => 'd167138a24126a52',
+        'PhpRedisConnection::pack' => '69a3eb504895edbe',
         'PhpRedisConnection::phpRedisVersionAtLeast' => '0ce5c9be5ea7d7c6',
         'PhpRedisConnection::pipeline' => 'f88f04be35e01721',
-        'PhpRedisConnection::psubscribe' => 'ef2faf907066be2f',
+        'PhpRedisConnection::psubscribe' => '253219cf640908a4',
         'PhpRedisConnection::rebuildClient' => '50e6558b15b8e13e',
         'PhpRedisConnection::rebuildClientOnLostConnection' => '92354281b262e044',
         'PhpRedisConnection::retryOnceOnLostConnection' => '1a6965d03b595691',
@@ -128,7 +130,7 @@ final class LaravelFingerprintTest extends TestCase
         'PhpRedisConnection::setnx' => '149d8d16f904dd97',
         'PhpRedisConnection::spop' => '86ee119cf6f4ef6e',
         'PhpRedisConnection::sscan' => '6d8eaff0adecbb60',
-        'PhpRedisConnection::subscribe' => '58df9610f8a4c73f',
+        'PhpRedisConnection::subscribe' => 'fe63a04bd7cfcd9f',
         'PhpRedisConnection::supportsLzf' => '602e2181cc9dee22',
         'PhpRedisConnection::supportsPacking' => '64dcf5a05e11ee5e',
         'PhpRedisConnection::supportsZstd' => '8436b04855e02e26',
@@ -142,10 +144,11 @@ final class LaravelFingerprintTest extends TestCase
         'PhpRedisConnection::zstdCompressed' => 'f4e78188616cf062',
         'PhpRedisConnection::zunionstore' => '888bf80c701c7211',
         'PhpRedisConnector::buildClusterConnectionString' => '3e7ddc7452bcd7b3',
-        'PhpRedisConnector::connect' => '46c2c3ad4f27ef82',
+        'PhpRedisConnector::causedByLostConnection' => 'aa05fcc876e28e09',
+        'PhpRedisConnector::connect' => 'cffabad323146332',
         'PhpRedisConnector::connectToCluster' => 'e4d5bba1e73243e7',
-        'PhpRedisConnector::createClient' => '3f882bf44bade55f',
-        'PhpRedisConnector::createRedisClusterInstance' => 'e8c8bc900bf606b7',
+        'PhpRedisConnector::createClient' => 'd41de43da71a9eef',
+        'PhpRedisConnector::createRedisClusterInstance' => 'b9044145f279b238',
         'PhpRedisConnector::establishConnection' => '45968cfe494799d5',
         'PhpRedisConnector::formatClusterPassword' => '46b81b4fbfe320ed',
         'PhpRedisConnector::formatHost' => 'd3f49e615d4bd2d6',
@@ -154,9 +157,9 @@ final class LaravelFingerprintTest extends TestCase
         'PhpRedisConnector::parseBackoffAlgorithm' => '16786ae81dc875d5',
         'RedisManager::connector' => '4a87bf735ffbd08e',
         'RedisManager::extend' => 'ea3752343b5dc485',
-        'RedisManager::parseConnectionConfiguration' => '00bd73e63ee9f195',
+        'RedisManager::parseConnectionConfiguration' => '67c3b7510db779c4',
         'RedisManager::resolve' => '25f2aed539feaa42',
-        'RedisManager::resolveCluster' => '76e4727870f6cc9d',
+        'RedisManager::resolveCluster' => '96e17b289547fc94',
     ];
 
     public function test_the_laravel_code_the_package_depends_on_is_as_reviewed(): void
