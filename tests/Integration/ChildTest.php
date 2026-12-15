@@ -31,6 +31,20 @@ final class ChildTest extends IntegrationTestCase
         $this->assertSame(['started'], $child->progress());
     }
 
+    public function test_progress_lines_come_back_one_by_one(): void
+    {
+        $child = $this->fork(function (Closure $progress): string {
+            $progress('first');
+            $progress('second');
+
+            return 'done';
+        });
+
+        $this->assertSame('first', $child->nextProgress(5));
+        $this->assertSame('second', $child->nextProgress(5));
+        $this->assertSame('done', $child->result(5));
+    }
+
     public function test_an_exception_in_the_child_fails_the_test_with_its_message(): void
     {
         $child = $this->fork(function (Closure $progress): never {

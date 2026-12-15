@@ -267,6 +267,19 @@ final class Servers
     }
 
     /**
+     * The name of every client the server on the given port has, a data node or a sentinel, empty for one without a
+     * name. The client that asks is among them.
+     *
+     * @return list<string>
+     */
+    public static function clientNames(int $port): array
+    {
+        $clients = self::node($port)->client('list');
+
+        return is_array($clients) ? array_column($clients, 'name') : [];
+    }
+
+    /**
      * Poll a condition every 50 ms until it holds.
      *
      * @param  callable(): bool  $condition

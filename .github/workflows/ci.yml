@@ -190,8 +190,9 @@ jobs:
     # A test stuck in a wait without a limit (a subscription, a paused server) fails here instead of after 6 hours.
     timeout-minutes: 20
 
-    # Two runners, each with servers of its own. The failover group, the classes built around SENTINEL FAILOVER, takes
-    # about half the suite's time, each test ending in a reset. Between them the two filters run every test.
+    # Two runners, each with servers of its own. The failover group, the classes built around SENTINEL FAILOVER but for
+    # RepeatedFailoversTest, takes about half the suite's time, each test ending in a reset. Between them the two
+    # filters run every test.
     strategy:
       fail-fast: false
       matrix:

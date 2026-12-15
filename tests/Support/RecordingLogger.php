@@ -37,4 +37,17 @@ final class RecordingLogger extends AbstractLogger
     {
         return $this->messages[LogLevel::WARNING] ?? [];
     }
+
+    /**
+     * The messages logged as warnings since the last call, in order, which the logger then forgets.
+     *
+     * @return list<string>
+     */
+    public function takeWarnings(): array
+    {
+        $warnings = $this->warnings();
+        unset($this->messages[LogLevel::WARNING]);
+
+        return $warnings;
+    }
 }

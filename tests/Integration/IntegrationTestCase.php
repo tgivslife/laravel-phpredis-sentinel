@@ -28,6 +28,7 @@ use Tgi\LaravelPhpRedisSentinel\Tests\TestCase;
  *
  * Classes built around SENTINEL FAILOVER are in the `failover` group, which CI runs on a runner of its own, the rest
  * on another: `composer test:integration -- --group=failover` or `--exclude-group=failover` runs either half.
+ * RepeatedFailoversTest is the exception, left to the rest so the two halves take about as long.
  */
 abstract class IntegrationTestCase extends TestCase
 {

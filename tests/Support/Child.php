@@ -87,6 +87,26 @@ final class Child
     }
 
     /**
+     * Wait for the child's next progress line, whatever it says, and return it.
+     */
+    public function nextProgress(float $seconds): string
+    {
+        $line = '';
+
+        $this->read($seconds, 'more progress', function (array $event) use (&$line): bool {
+            if (! isset($event['progress'])) {
+                return false;
+            }
+
+            $line = $event['progress'];
+
+            return true;
+        });
+
+        return $line;
+    }
+
+    /**
      * Wait for the child's result.
      */
     public function result(float $seconds): mixed
