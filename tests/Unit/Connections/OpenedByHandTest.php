@@ -37,6 +37,11 @@ final class OpenedByHandTest extends TestCase
      */
     private const string LOST_WATCH = 'Connection lost and socket is in MULTI/watching mode';
 
+    /**
+     * phpredis's notice for a send cut off midway, as an error handler like Laravel's raises it.
+     */
+    private const string CUT_OFF_SEND = 'Redis::set(): Send of 7864352 bytes failed with errno=104 Connection reset by peer';
+
     private RecordingLogger $logger;
 
     /**
@@ -368,7 +373,29 @@ final class OpenedByHandTest extends TestCase
         $this->assertSame($failure, $this->thrownBy(fn () => $connection->setex('k', 60, 'v')));
         $this->assertSame(['multi', 'setex', 'discard'], $client->sent());
         $this->assertSame(Redis::ATOMIC, $client->mode);
+        $this->assertTrue($client->connected);
         $this->assertTrue($this->isStale($connection));
+    }
+
+    /**
+     * The DISCARD cannot be sent on that socket, and phpredis's destructor would try again: the client is closed, so
+     * the operation that drops it gets no error of the old client's.
+     */
+    public function test_a_send_cut_off_inside_a_transaction_opened_by_hand_is_raised_and_closes_the_client(): void
+    {
+        $client = new LosingClient($failure = new ErrorException(self::CUT_OFF_SEND), 'set', errorReply: true);
+        $replacement = new LosingClient(null);
+        $connection = $this->connection($client, $replacement);
+
+        $connection->multi();
+
+        $this->assertSame($failure, $this->thrownBy(fn () => $connection->set('k', 'v')));
+        $this->assertSame(Redis::ATOMIC, $client->mode, 'nothing left open for the destructor');
+        $this->assertFalse($client->connected);
+
+        $this->assertTrue($connection->set('next', '1'));
+        $this->assertSame(['set'], $replacement->sent());
+        $this->assertSame([], $this->logger->warnings());
     }
 
     /**
@@ -563,17 +590,20 @@ final class OpenedByHandTest extends TestCase
 
     /**
      * phpredis reports a send cut off midway as a notice, and leaves the client as it was: connected, in MULTI, with
-     * no last error. Only the notice, which names phpredis's method, says the client failed.
+     * no last error. Only the notice, which names phpredis's method, says the client failed. It is closed, or its
+     * destructor would fail on the DISCARD it sends for the open transaction.
      */
     public function test_a_send_cut_off_inside_a_transaction_callback_is_replayed(): void
     {
-        $client = new LosingClient(new ErrorException('Redis::set(): Send of 7864352 bytes failed with errno=104 Connection reset by peer'), 'set', errorReply: true);
+        $client = new LosingClient(new ErrorException(self::CUT_OFF_SEND), 'set', errorReply: true);
         $replacement = new LosingClient(null);
         $connection = $this->connection($client, $replacement);
 
         $connection->transaction(static fn (object $multi): mixed => $multi->set('k', 'v'));
 
         $this->assertNull($client->getLastError());
+        $this->assertSame(Redis::ATOMIC, $client->mode, 'nothing left open for the destructor');
+        $this->assertFalse($client->connected);
         $this->assertSame(['multi', 'set', 'exec'], $replacement->sent());
         $this->assertSame([true], $this->refreshes);
         $this->assertCount(1, $this->logger->warnings());

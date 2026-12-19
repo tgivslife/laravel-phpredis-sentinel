@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use ErrorException;
+use Redis;
 use Symfony\Component\Process\Process;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
@@ -38,6 +40,57 @@ final class MidWriteResetTest extends IntegrationTestCase
             $this->assertSame(self::VALUE_BYTES, Servers::node(Servers::MASTER)->strlen('big'));
             $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
             $this->assertStringContainsString('errno=104 Connection reset by peer', $this->logger->warnings()[0]);
+        });
+    }
+
+    /**
+     * phpredis still holds the transaction open then, on a socket that is gone, and its destructor would send a DISCARD
+     * there: an error out of nowhere once the replay drops the client.
+     */
+    public function test_a_transaction_reset_mid_send_is_replayed_and_leaves_no_error_behind(): void
+    {
+        $this->withTheBulkLimitLowered(function (): void {
+            $connection = $this->sentinelConnection();
+            $lifter = $this->liftTheLimitOnceAWriteIsRejected();
+            $runs = 0;
+
+            $replies = $connection->transaction(static function (Redis $transaction) use (&$runs): void {
+                $runs++;
+                $transaction->set('big', str_repeat('x', self::VALUE_BYTES));
+            });
+
+            $this->assertSame([true], $replies);
+            $this->assertSame(2, $runs);
+            $this->assertBackgroundSucceeded($lifter);
+            $this->assertSame(self::VALUE_BYTES, Servers::node(Servers::MASTER)->strlen('big'));
+            $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
+            $this->assertStringContainsString('errno=104 Connection reset by peer', $this->logger->warnings()[0]);
+        });
+    }
+
+    /**
+     * Opened by hand it is raised, not replayed, and the client dropped by the next operation, which would get the
+     * destructor's error.
+     */
+    public function test_a_transaction_opened_by_hand_and_reset_mid_send_leaves_no_error_to_the_next_operation(): void
+    {
+        $this->withTheBulkLimitLowered(function (): void {
+            $connection = $this->sentinelConnection();
+            $connection->multi();
+
+            try {
+                $connection->set('big', str_repeat('x', self::VALUE_BYTES));
+                $this->fail('Expected the write to be reset.');
+            } catch (ErrorException $exception) {
+                $this->assertStringContainsString('errno=104 Connection reset by peer', $exception->getMessage());
+            }
+
+            // It holds the client, in its trace.
+            unset($exception);
+
+            $this->assertTrue($connection->set('after', '1'));
+            $this->assertSame('1', $connection->get('after'));
+            $this->assertSame([], $this->logger->warnings());
         });
     }
 

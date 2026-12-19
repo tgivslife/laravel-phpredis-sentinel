@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Support;
 
 use ArrayObject;
+use ErrorException;
 use Redis;
 use RedisException;
 use Throwable;
@@ -23,9 +24,10 @@ use Throwable;
  * The failure closes the socket and ends the mode, as a lost connection does, unless it is an error reply
  * (`$errorReply`), which leaves both as they were, and becomes the last error; one to `exec()` still ends the mode,
  * as phpredis ends the pipeline or transaction whatever its reply. Only a RedisException becomes the last error: an
- * ErrorException stands for a send cut off midway, which phpredis reports as a notice. A failure phpredis does not
- * throw (`$thrown` false) is answered with false. `close()` closes the socket too, and the next network call that
- * answers opens it again, as phpredis reconnects on the next command.
+ * ErrorException stands for a send cut off midway, which phpredis reports as a notice, and after which every network
+ * call fails to send until the client is closed. A failure phpredis does not throw (`$thrown` false) is answered with
+ * false. `close()` closes the socket too and ends the mode, and the next network call that answers opens it again, as
+ * phpredis reconnects on the next command.
  *
  * A late failure (`$late`) gives up on a reply still on its way: the socket stays open, and from then on each call is
  * answered with the reply to the one before it, the first with LATE_REPLY, until the socket is closed.
@@ -92,6 +94,11 @@ final class LosingClient
     private mixed $unread = null;
 
     /**
+     * Whether a send was cut off, leaving a socket nothing can be sent on.
+     */
+    private bool $broken = false;
+
+    /**
      * @param  Throwable|null  $failure  What the first network call throws; null for a client that never fails.
      * @param  string|null  $failAt  Fail the first call to this method instead of the first network call.
      * @param  bool  $errorReply  Whether the failure is an error reply, leaving the socket open and the mode as it was.
@@ -143,6 +150,10 @@ final class LosingClient
         $this->network[] = $method;
         $this->log?->append([$this, $method]);
 
+        if ($this->broken) {
+            throw new ErrorException("Redis::{$method}(): Send of 14 bytes failed with errno=32 Broken pipe");
+        }
+
         if ($this->failure !== null && ($this->failAt === null || $this->failAt === $method) && $this->passes-- <= 0) {
             return $this->fail($method, $this->failure);
         }
@@ -163,7 +174,8 @@ final class LosingClient
     }
 
     /**
-     * Answer a call that never reaches the server. `close()` closes the socket, with what it holds unread.
+     * Answer a call that never reaches the server. `close()` closes the socket, with what it holds unread, and ends the
+     * mode.
      *
      * @param  array<array-key, mixed>  $arguments
      */
@@ -172,6 +184,9 @@ final class LosingClient
         if ($method === 'close') {
             $this->connected = false;
             $this->unread = null;
+            $this->broken = false;
+            $this->mode = Redis::ATOMIC;
+            $this->nestedTransactions = 0;
         }
 
         if ($method === 'clearlasterror') {
@@ -203,6 +218,8 @@ final class LosingClient
             $this->connected = false;
         } elseif ($failure instanceof RedisException) {
             $this->lastError = $failure->getMessage();
+        } elseif ($failure instanceof ErrorException) {
+            $this->broken = true;
         }
 
         if (! $this->errorReply || $method === 'exec') {

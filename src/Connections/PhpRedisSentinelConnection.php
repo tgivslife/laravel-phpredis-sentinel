@@ -468,7 +468,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             $result = $opened->exec();
         } catch (Throwable $exception) {
             if ($opened->getMode() !== Redis::ATOMIC) {
-                self::bestEffort(fn () => $opened->discard());
+                self::discardOrClose($opened);
             } elseif ($sends) {
                 $this->giveUpOutOfStep($opened, retried: $this->retryPolicy->isRetryable($exception));
             }
@@ -840,7 +840,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $mode = $client->getMode();
 
         if ($mode === Redis::MULTI) {
-            self::bestEffort(fn () => $client->discard());
+            self::discardOrClose($client);
         } else {
             // A pipeline's DISCARD only drops what it queued here; the server has seen none of it.
             if ($mode === Redis::PIPELINE) {
@@ -854,6 +854,23 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
 
         $this->watching = false;
         $this->clientIsStale = true;
+    }
+
+    /**
+     * Discard the transaction or pipeline open on a client, and close the client if that does not get through.
+     *
+     * A send cut off midway leaves a transaction open in phpredis, on a socket that is gone. Its destructor would send
+     * a DISCARD there when the client is dropped, and fail in whatever the application runs by then.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     */
+    private static function discardOrClose($client): void
+    {
+        self::bestEffort(fn () => $client->discard());
+
+        if ($client->getMode() !== Redis::ATOMIC) {
+            self::bestEffort(fn () => $client->close());
+        }
     }
 
     /**
