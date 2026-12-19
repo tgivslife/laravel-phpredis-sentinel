@@ -24,10 +24,10 @@ use Throwable;
  * The failure closes the socket and ends the mode, as a lost connection does, unless it is an error reply
  * (`$errorReply`), which leaves both as they were, and becomes the last error; one to `exec()` still ends the mode,
  * as phpredis ends the pipeline or transaction whatever its reply. Only a RedisException becomes the last error: an
- * ErrorException stands for a send cut off midway, which phpredis reports as a notice, and after which every network
- * call fails to send until the client is closed. A failure phpredis does not throw (`$thrown` false) is answered with
- * false. `close()` closes the socket too and ends the mode, and the next network call that answers opens it again, as
- * phpredis reconnects on the next command.
+ * ErrorException stands for a notice or a warning. After the notice for a send cut off midway, every network call fails
+ * to send until the client is closed. A failure phpredis does not throw (`$thrown` false) is answered with false.
+ * `close()` closes the socket too and ends the mode, and the next network call that answers opens it again, as phpredis
+ * reconnects on the next command.
  *
  * A late failure (`$late`) gives up on a reply still on its way: the socket stays open, and from then on each call is
  * answered with the reply to the one before it, the first with LATE_REPLY, until the socket is closed.
@@ -218,7 +218,7 @@ final class LosingClient
             $this->connected = false;
         } elseif ($failure instanceof RedisException) {
             $this->lastError = $failure->getMessage();
-        } elseif ($failure instanceof ErrorException) {
+        } elseif (str_contains($failure->getMessage(), 'bytes failed with errno=')) {
             $this->broken = true;
         }
 

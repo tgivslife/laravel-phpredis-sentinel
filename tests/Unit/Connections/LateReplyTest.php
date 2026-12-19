@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Unit\Connections;
 
 use Closure;
+use ErrorException;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Redis\Events\CommandFailed;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -76,6 +77,25 @@ final class LateReplyTest extends TestCase
         $this->assertSame($reply, $command($connection));
         $this->assertTrue($connection->set('next', '1'));
         $this->assertSame($client, $connection->client(), 'the rediscovery failed');
+        $this->assertSame(1, $this->rediscoveries);
+        $this->assertCount(1, $this->logger->warnings());
+    }
+
+    /**
+     * The other way round, a command cut off halfway by a server that stopped reading: on the same socket, the server
+     * would take the retry for the rest of the value.
+     */
+    public function test_a_command_sent_halfway_is_retried_on_a_new_socket(): void
+    {
+        $client = new LosingClient(
+            new ErrorException('Redis::set(): Send of 30920632 bytes failed with errno=11 Resource temporarily unavailable'),
+            errorReply: true,
+        );
+        $connection = $this->connection($client, named: true);
+
+        $this->assertTrue($connection->set('big', 'v'));
+        $this->assertSame($client, $connection->client(), 'the rediscovery failed');
+        $this->assertSame(['set', 'close', 'set'], array_values(array_intersect($client->calls, ['set', 'close'])));
         $this->assertSame(1, $this->rediscoveries);
         $this->assertCount(1, $this->logger->warnings());
     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Connections;
 
 use Closure;
+use ErrorException;
 use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Redis\Events\CommandExecuted;
 use Illuminate\Redis\Events\CommandFailed;
@@ -874,8 +875,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Give up on a client that failed before it had read the whole reply, with its socket still up: the next command
-     * would read what is still to come as its own reply.
+     * Give up on a client that failed before it had sent the whole command, or read the whole reply, with its socket
+     * still up: the server would take the next command for the rest of the one before it, and store it in its value,
+     * or the next command would read what is still to come as its own reply.
+     *
+     * A send that fails is a notice, which an error handler like Laravel's raises as an ErrorException. So are
+     * phpredis's warnings about a call's arguments, which send nothing and are not failover-class.
      *
      * phpredis leaves the socket open when a value stops halfway, and for some commands, EVAL, raw ones and the scans
      * among them, when no reply comes in time at all. An error reply is a whole one, and its text is phpredis's last
@@ -885,8 +890,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     private function giveUpIfUnanswered($client, Throwable $exception): void
     {
-        if ($exception instanceof RedisException && $client->getLastError() !== $exception->getMessage()) {
-            $this->giveUpOutOfStep($client, retried: $this->retryPolicy->isRetryable($exception));
+        $retried = $this->retryPolicy->isRetryable($exception);
+
+        if (($exception instanceof ErrorException && $retried)
+            || ($exception instanceof RedisException && $client->getLastError() !== $exception->getMessage())) {
+            $this->giveUpOutOfStep($client, $retried);
         }
     }
 

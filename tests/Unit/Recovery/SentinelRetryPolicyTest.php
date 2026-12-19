@@ -177,11 +177,15 @@ final class SentinelRetryPolicyTest extends TestCase
 
     public function test_a_send_failure_raised_as_a_php_notice_is_retryable(): void
     {
-        // phpredis 6.3 on Linux, a reset mid-write: a notice that Laravel's error handler turns into ErrorException.
+        // phpredis 6.3 on Linux, a reset mid-write, and a server that hangs and stops reading: a notice that Laravel's
+        // error handler turns into ErrorException.
         $policy = $this->policy();
 
         $this->assertTrue($policy->isRetryable(
             new ErrorException('Redis::set(): Send of 52223225 bytes failed with errno=104 Connection reset by peer'),
+        ));
+        $this->assertTrue($policy->isRetryable(
+            new ErrorException('Redis::set(): Send of 30920632 bytes failed with errno=11 Resource temporarily unavailable'),
         ));
         $this->assertFalse($policy->isRetryable(new ErrorException('Undefined array key "host"')));
     }

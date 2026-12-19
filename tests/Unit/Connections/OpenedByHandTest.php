@@ -483,12 +483,22 @@ final class OpenedByHandTest extends TestCase
     }
 
     /**
-     * A failure that does not come from Redis or phpredis, a listener's say, leaves the transaction to the caller:
-     * Redis has queued the command, and an EXEC could still succeed.
+     * @return iterable<string, array{Throwable}>
      */
-    public function test_a_failure_that_does_not_come_from_redis_leaves_the_transaction_open(): void
+    public static function failuresOffTheServer(): iterable
     {
-        $client = new LosingClient($failure = new LogicException('A listener failed.'), 'setex', errorReply: true);
+        yield "a listener's" => [new LogicException('A listener failed.')];
+        yield "phpredis's warning about a call's arguments, of which it sends nothing" => [new ErrorException('Redis::acl(): ACL SETUSER requires at least one argument')];
+    }
+
+    /**
+     * A failure that comes neither from Redis nor from the socket leaves the transaction to the caller: what Redis has
+     * queued stands, and an EXEC could still succeed.
+     */
+    #[DataProvider('failuresOffTheServer')]
+    public function test_a_failure_that_does_not_come_from_redis_leaves_the_transaction_open(Throwable $failure): void
+    {
+        $client = new LosingClient($failure, 'setex', errorReply: true);
         $connection = $this->connection($client, new LosingClient(null));
 
         $connection->multi();

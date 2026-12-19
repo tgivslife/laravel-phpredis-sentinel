@@ -51,6 +51,8 @@ final class SentinelRetryPolicy
      * `operation timed out` on musl (Alpine), an unreachable host `no route to host` and `host is unreachable`.
      * `handshake timed out` is PHP's, for a server that accepts a TLS connection and then hangs. One that closes it
      * reads `Failed to enable crypto`, left out: it names no cause, and a refused TLS setup reads the same.
+     * `bytes failed with errno=` is PHP's too, for a send that failed, whatever the cause: `Resource temporarily
+     * unavailable` from a server that hangs and stops reading. A server does not run a command it got half of.
      *
      * `NOREPLICAS` is left out on purpose: after a failover the new master has no replica until the old one
      * resyncs, which outlasts any budget, so retrying would only add the deadline to every write.
@@ -61,6 +63,7 @@ final class SentinelRetryPolicy
         'actively refused',
         "can't write against a read only replica",
         'broken pipe',
+        'bytes failed with errno=',
         'connection closed',
         'connection lost',
         'connection refused',
