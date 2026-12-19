@@ -740,7 +740,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run one command on the client and dispatch its event, as Laravel's Connection::command() does.
      *
-     * The package's own, so that an error a listener raises can be told from the command's: see dispatchEvent().
+     * The package's own, so that an error a listener raises can be told from the command's: see dispatchEvent(). The
+     * arguments are converted as Laravel's are: see ClientCall.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -749,7 +750,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $start = microtime(true);
 
         try {
-            $result = $this->client->{$method}(...$parameters);
+            $result = ClientCall::run($this->client, $method, $parameters);
 
             if ($result === false) {
                 self::raiseIfCutOff($this->client, $method, microtime(true) - $start);

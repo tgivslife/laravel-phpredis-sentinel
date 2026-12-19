@@ -45,6 +45,23 @@ final class HealthyPathTest extends IntegrationTestCase
         $this->assertSame([], $this->logger->warnings());
     }
 
+    public function test_arguments_of_another_scalar_type_than_phpredis_declares_are_converted(): void
+    {
+        $connection = $this->sentinelConnection();
+
+        $this->assertTrue($connection->set(123, 'value'));
+        $this->assertSame('value', $connection->get(123));
+        $this->assertTrue($connection->expire('123', '60'));
+        $this->assertSame(5, $connection->incrby('counter', '5'));
+        $this->assertSame(1, $connection->zadd('scores', 3, 'member'));
+        $this->assertSame(1, $connection->zremrangebyscore('scores', 0, 5));
+
+        $master = Servers::node(Servers::MASTER);
+        $this->assertEqualsWithDelta(60, $master->ttl('123'), 1);
+        $this->assertSame(['5', 0], [$master->get('counter'), $master->exists('scores')]);
+        $this->assertSame([], $this->logger->warnings());
+    }
+
     public function test_a_pipeline_and_a_transaction_return_every_reply(): void
     {
         $connection = $this->sentinelConnection();

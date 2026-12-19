@@ -17,15 +17,20 @@ final class ArchitectureTest extends TestCase
 
     private const NAMESPACE = 'Tgi\\LaravelPhpRedisSentinel\\';
 
+    /**
+     * All but ClientCall, which passes an application's arguments on to phpredis.
+     */
     public function test_source_files_declare_strict_types(): void
     {
+        $without = [];
+
         foreach ($this->files() as $file) {
-            $this->assertStringContainsString(
-                'declare(strict_types=1);',
-                (string) file_get_contents($file->getPathname()),
-                "[{$file->getPathname()}] does not declare strict types.",
-            );
+            if (! str_contains((string) file_get_contents($file->getPathname()), 'declare(strict_types=1);')) {
+                $without[] = $file->getFilename();
+            }
         }
+
+        $this->assertSame(['ClientCall.php'], $without);
     }
 
     public function test_classes_are_final(): void
