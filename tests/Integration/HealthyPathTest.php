@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
+use Closure;
+use ErrorException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Redis;
+use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
@@ -55,6 +59,58 @@ final class HealthyPathTest extends IntegrationTestCase
             $transaction->get('transacted');
         }));
 
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection, Closure): mixed}>
+     */
+    public static function callbackForms(): iterable
+    {
+        yield 'pipeline()' => [static fn (PhpRedisSentinelConnection $c, Closure $callback): mixed => $c->pipeline($callback)];
+        yield 'transaction()' => [static fn (PhpRedisSentinelConnection $c, Closure $callback): mixed => $c->transaction($callback)];
+        yield 'transaction() inside pipeline()' => [
+            static fn (PhpRedisSentinelConnection $c, Closure $callback): mixed => $c->pipeline(static fn (): mixed => $c->transaction($callback)),
+        ];
+    }
+
+    /**
+     * The callback's own errors, worded like a failover: a server that refuses a connection, and a missing array key,
+     * which Laravel's error handler turns into an exception.
+     *
+     * @param  Closure(PhpRedisSentinelConnection, Closure): mixed  $operation
+     */
+    #[DataProvider('callbackForms')]
+    public function test_a_callback_failing_on_its_own_runs_once_and_is_raised_as_it_came($operation): void
+    {
+        $connection = $this->sentinelConnection();
+        $client = $connection->client()->client('id');
+        $payload = ['event' => 'x'];
+
+        $failures = [
+            'Connection refused' => static fn (): bool => (new Redis)->connect(Servers::HOST, 1),
+            'Undefined array key "socket"' => static fn (): string => $payload['socket'],
+        ];
+
+        foreach ($failures as $message => $fails) {
+            $runs = 0;
+
+            try {
+                $operation($connection, static function (Redis $opened) use ($fails, &$runs): void {
+                    $runs++;
+                    $opened->set('written', '1');
+                    $fails();
+                });
+                $this->fail('Expected the callback\'s own failure.');
+            } catch (RedisException|ErrorException $exception) {
+                $this->assertSame($message, $exception->getMessage());
+            }
+
+            $this->assertSame(1, $runs);
+        }
+
+        $this->assertSame(0, $connection->exists('written'), 'discarded');
+        $this->assertSame($client, $connection->client()->client('id'), 'on the same client');
         $this->assertSame([], $this->logger->warnings());
     }
 

@@ -6,6 +6,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Unit\Connections;
 
 use ArrayObject;
 use Closure;
+use ErrorException;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Redis\Events\CommandExecuted;
 use Illuminate\Redis\Events\CommandFailed;
@@ -502,6 +503,80 @@ final class OpenedByHandTest extends TestCase
         $this->assertTrue($connection->get('k'), 'answered, not queued');
         $this->assertSame([], $this->refreshes);
         $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection, Closure): mixed, list<string>, Throwable}>
+     */
+    public static function callbacksFailingOnTheirOwn(): iterable
+    {
+        $forms = [
+            'pipeline()' => [static fn (PhpRedisSentinelConnection $c, Closure $callback): mixed => $c->pipeline($callback), ['pipeline']],
+            'transaction()' => [static fn (PhpRedisSentinelConnection $c, Closure $callback): mixed => $c->transaction($callback), ['multi']],
+            'transaction() inside pipeline()' => [
+                static fn (PhpRedisSentinelConnection $c, Closure $callback): mixed => $c->pipeline(static fn (): mixed => $c->transaction($callback)),
+                ['pipeline', 'multi'],
+            ],
+        ];
+        $failures = [
+            'a missing array key' => new ErrorException('Undefined array key "socket"'),
+            'an HTTP host that does not resolve' => new ErrorException('file_get_contents(): php_network_getaddresses: getaddrinfo for api.test failed: Name or service not known'),
+            'another Redis that refuses' => new RedisException('Connection refused'),
+        ];
+
+        foreach ($forms as $form => [$operation, $opens]) {
+            foreach ($failures as $name => $failure) {
+                yield "{$form}, {$name}" => [$operation, $opens, $failure];
+            }
+        }
+    }
+
+    /**
+     * An application's error can read like a failover. One the callback raised on its own, with nothing wrong on the
+     * client, is raised as it came: retried, the callback would run again, side effects included, and the error would
+     * come out as a failover that never happened.
+     *
+     * @param  Closure(PhpRedisSentinelConnection, Closure): mixed  $operation
+     * @param  list<string>  $opens
+     */
+    #[DataProvider('callbacksFailingOnTheirOwn')]
+    public function test_a_callback_failing_on_its_own_is_raised_though_it_reads_like_a_failover($operation, array $opens, Throwable $failure): void
+    {
+        $client = new LosingClient(null);
+        $connection = $this->connection($client, new LosingClient(null));
+        $runs = 0;
+        $callback = static function (object $opened) use ($failure, &$runs): never {
+            $runs++;
+            $opened->set('k', 'v');
+
+            throw $failure;
+        };
+
+        $this->assertSame($failure, $this->thrownBy(fn () => $operation($connection, $callback)));
+        $this->assertSame(1, $runs);
+        $this->assertSame([...$opens, 'set', 'discard'], $client->sent());
+        $this->assertSame([], $this->refreshes);
+        $this->assertSame([], $this->logger->warnings());
+        $this->assertFalse($this->isStale($connection), 'nothing failed on the client: kept');
+        $this->assertTrue($connection->get('k'), 'answered, not queued');
+    }
+
+    /**
+     * phpredis reports a send cut off midway as a notice, and leaves the client as it was: connected, in MULTI, with
+     * no last error. Only the notice, which names phpredis's method, says the client failed.
+     */
+    public function test_a_send_cut_off_inside_a_transaction_callback_is_replayed(): void
+    {
+        $client = new LosingClient(new ErrorException('Redis::set(): Send of 7864352 bytes failed with errno=104 Connection reset by peer'), 'set', errorReply: true);
+        $replacement = new LosingClient(null);
+        $connection = $this->connection($client, $replacement);
+
+        $connection->transaction(static fn (object $multi): mixed => $multi->set('k', 'v'));
+
+        $this->assertNull($client->getLastError());
+        $this->assertSame(['multi', 'set', 'exec'], $replacement->sent());
+        $this->assertSame([true], $this->refreshes);
+        $this->assertCount(1, $this->logger->warnings());
     }
 
     /**

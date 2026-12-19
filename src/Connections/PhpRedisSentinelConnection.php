@@ -429,13 +429,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run the callback on a pipeline or transaction just opened, then send it; without a callback, hand it back open.
      *
-     * A failure is raised for the retry loop to judge. One that leaves the pipeline or transaction open, a callback
-     * that throws or an error reply inside a MULTI, first discards what pipeline() or multi() opened, best-effort, so
-     * it is not left open: on the client they were called on, not whichever one the connection holds by then, since a
-     * callback that carries on after a failed call gets a rebuilt client. For a transaction nested in a pipeline that
-     * is the whole outer pipeline, which phpredis drops with it, as under Laravel's transaction(). A socket failure
-     * has ended it already, and is not discarded: after a read error phpredis would reconnect to the client's
-     * address, after a failover the old master, and send its AUTH and SELECT there.
+     * A failure is raised for the retry loop to judge, except the callback's own: see runCallback(). One that leaves
+     * the pipeline or transaction open, a callback that throws or an error reply inside a MULTI, first discards what
+     * pipeline() or multi() opened, best-effort, so it is not left open: on the client they were called on, not
+     * whichever one the connection holds by then, since a callback that carries on after a failed call gets a rebuilt
+     * client. For a transaction nested in a pipeline that is the whole outer pipeline, which phpredis drops with it, as
+     * under Laravel's transaction(). A socket failure has ended it already, and is not discarded: after a read error
+     * phpredis would reconnect to the client's address, after a failover the old master, and send its AUTH and SELECT
+     * there.
      *
      * A pipeline whose EXEC fails, or answers false, may leave replies unread: see giveUpOutOfStep(). Only one that
      * is still a pipeline when its EXEC runs: the callback may have sent it, through a nested pipeline(), or dropped
@@ -461,7 +462,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $sends = false;
 
         try {
-            $callback($opened);
+            self::runCallback($opened, $callback);
 
             $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
             $result = $opened->exec();
@@ -480,6 +481,37 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         return $result;
+    }
+
+    /**
+     * Run the callback of a pipeline or transaction, letting an error of its own through the retry loop.
+     *
+     * The loop goes by the message, and an application's error can read like a failover: a missing array key named
+     * `socket`, or another server that refuses a connection.
+     *
+     * @param  Redis  $opened  Untyped, as Laravel's `$client` property is.
+     */
+    private static function runCallback($opened, callable $callback): void
+    {
+        try {
+            $callback($opened);
+        } catch (Throwable $exception) {
+            throw self::failedOn($opened, $exception) ? $exception : new UnretriedFailure($exception);
+        }
+    }
+
+    /**
+     * Whether the failure is the client's own: it lost its socket, or the failure is its last error reply.
+     *
+     * A send cut off midway leaves neither sign. phpredis reports it as a notice, which names its method.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     */
+    private static function failedOn($client, Throwable $exception): bool
+    {
+        return ! $client->isConnected()
+            || $client->getLastError() === $exception->getMessage()
+            || str_starts_with($exception->getMessage(), 'Redis::');
     }
 
     /**

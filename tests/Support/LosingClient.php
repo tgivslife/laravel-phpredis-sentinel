@@ -6,6 +6,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Support;
 
 use ArrayObject;
 use Redis;
+use RedisException;
 use Throwable;
 
 /**
@@ -21,9 +22,10 @@ use Throwable;
  * client too. With neither open, `exec()` and `discard()` answer false without reaching the server, as phpredis's do.
  * The failure closes the socket and ends the mode, as a lost connection does, unless it is an error reply
  * (`$errorReply`), which leaves both as they were, and becomes the last error; one to `exec()` still ends the mode,
- * as phpredis ends the pipeline or transaction whatever its reply. A failure phpredis does not throw (`$thrown`
- * false) is answered with false. `close()` closes the socket too, and the next network call that answers opens it
- * again, as phpredis reconnects on the next command.
+ * as phpredis ends the pipeline or transaction whatever its reply. Only a RedisException becomes the last error: an
+ * ErrorException stands for a send cut off midway, which phpredis reports as a notice. A failure phpredis does not
+ * throw (`$thrown` false) is answered with false. `close()` closes the socket too, and the next network call that
+ * answers opens it again, as phpredis reconnects on the next command.
  *
  * Clients given one log (`$log`) append each network call to it, with themselves, the failing call included, so the
  * order of calls across a client and its replacement shows.
@@ -174,7 +176,7 @@ final class LosingClient
 
         if (! $this->errorReply) {
             $this->connected = false;
-        } else {
+        } elseif ($failure instanceof RedisException) {
             $this->lastError = $failure->getMessage();
         }
 

@@ -8,8 +8,8 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Carries a failover-class failure out of the retry loop without a retry: the loop lets through anything it does not
- * classify as failover-class, and the connection then throws the failure it carries, as phpredis raised it.
+ * Carries a failure out of the retry loop without a retry, even one that reads like a failover: the loop lets through
+ * anything it does not classify as failover-class, and the connection then throws the failure it carries, as it came.
  *
  * @internal
  */
