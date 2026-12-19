@@ -203,6 +203,10 @@ final class TransactionRefusalTest extends IntegrationTestCase
             $this->assertSame('mine', $later->echo('mine'));
             $later->client()->close();
         } finally {
+            // The clients are freed while pooling is still off: one freed later, by the garbage collector say, puts its
+            // closed socket in the pool, and the next persistent connection crashes PHP on it.
+            unset($connection, $later, $thrown);
+            gc_collect_cycles();
             ini_set('redis.pconnect.pooling_enabled', (string) $previous);
         }
     }
