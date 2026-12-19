@@ -16,7 +16,7 @@ use ReflectionMethod;
  * The Laravel code the package depends on, fingerprinted as reviewed: any change to it fails here until reviewed.
  *
  * The package's connection extends PhpRedisConnection, runs Laravel's scans and subscriptions inside its retry
- * loop, calls Connection::command() directly, and relies on Laravel's recovery hooks being reached only from the
+ * loop, runs commands as Connection::command() does, and relies on Laravel's recovery hooks being reached only from the
  * methods it replaces; its connector builds data-node clients through PhpRedisConnector::createClient(), and the
  * provider registers with the RedisManager, none of which Laravel documents. Every public and protected method of
  * PhpRedisConnection, of its parent Connection (those it overrides included) and of PhpRedisConnector, traits'
@@ -38,8 +38,9 @@ use ReflectionMethod;
  *   it, or a failover there is not recovered;
  * - Laravel's recovery hooks (retryOnceOnLostConnection(), rebuildClientOnLostConnection(), rebuildClient()) are
  *   still called only from methods the connection replaces with its own (command(), pipeline(), transaction(),
- *   getManyViaPipeline(), idempotentPipeline()), and Connection::command(), which it calls directly to skip
- *   Laravel's retry, still only runs the command and dispatches its events;
+ *   getManyViaPipeline(), idempotentPipeline());
+ * - Connection::command() still only runs the command and dispatches its events: the connection has its own copy
+ *   (runCommand()), which has to follow any change;
  * - createClient() and establishConnection() still send nothing to the server before the connector's own AUTH,
  *   SELECT and CLIENT SETNAME (it strips password, database and name first), and createClient() still applies
  *   max_retries right after connecting, which the connector's zero relies on;
@@ -213,7 +214,7 @@ final class LaravelFingerprintTest extends TestCase
 
         foreach ([PhpRedisConnection::class, PhpRedisConnector::class] as $class) {
             // Each class up the hierarchy, keyed by the one that declares the method, so a parent method the child
-            // overrides is watched too: the package calls Connection::command() directly.
+            // overrides is watched too: the package has its own copy of Connection::command().
             for ($reflection = new ReflectionClass($class); $reflection !== false; $reflection = $reflection->getParentClass()) {
                 foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC | ReflectionMethod::IS_PROTECTED) as $method) {
                     if ($method->class === $reflection->getName()) {

@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Connections;
 
 use Closure;
-use Illuminate\Redis\Connections\Connection;
 use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Redis\Events\CommandExecuted;
+use Illuminate\Redis\Events\CommandFailed;
 use Psr\Log\LoggerInterface;
 use Redis;
 use RedisException;
@@ -122,9 +123,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * {@inheritdoc}
      *
-     * Calls Connection::command() rather than PhpRedisConnection::command(): Laravel's loop rebuilds the client
-     * from the cached address and retries there, which would charge extra connects to the deadline without ever
-     * rediscovering the master.
+     * The package's own, not Laravel's, whose loop rebuilds the client from the cached address and retries there, which
+     * would charge extra connects to the deadline without ever rediscovering the master.
      *
      * Keeps track of WATCH: UNWATCH ends it, and so do a transaction's EXEC, whatever its reply, and DISCARD, but not
      * a pipeline's, and so does a closed socket, which each attempt checks for. A transaction's EXEC queued in a
@@ -524,7 +524,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $timeout = $this->blockingTimeout($method, $parameters);
 
         if ($timeout === null || $timeout[1] < 0) {
-            return $this->retryOnFailure(fn () => Connection::command($method, $parameters));
+            return $this->retryOnFailure(fn () => $this->runCommand($method, $parameters));
         }
 
         [$position, $wait] = $timeout;
@@ -534,6 +534,45 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         return $this->popInSlices($method, $parameters, $position);
+    }
+
+    /**
+     * Run one command on the client and dispatch its event, as Laravel's Connection::command() does.
+     *
+     * The package's own, so that an error a listener raises can be told from the command's: see dispatchEvent().
+     *
+     * @param  array<array-key, mixed>  $parameters
+     */
+    private function runCommand(string $method, array $parameters): mixed
+    {
+        $start = microtime(true);
+
+        try {
+            $result = $this->client->{$method}(...$parameters);
+        } catch (Throwable $exception) {
+            $this->dispatchEvent(new CommandFailed($method, $this->parseParametersForEvent($parameters), $exception, $this));
+
+            throw $exception;
+        }
+
+        $time = round((microtime(true) - $start) * 1000, 2);
+
+        $this->dispatchEvent(new CommandExecuted($method, $this->parseParametersForEvent($parameters), $time, $this));
+
+        return $result;
+    }
+
+    /**
+     * Dispatch a command event, letting a listener's error through the retry loop, whatever its message: taken for a
+     * failover, it would run again a command the server has answered.
+     */
+    private function dispatchEvent(CommandExecuted|CommandFailed $event): void
+    {
+        try {
+            $this->events?->dispatch($event);
+        } catch (Throwable $exception) {
+            throw new UnretriedFailure($exception);
+        }
     }
 
     /**
@@ -980,7 +1019,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     {
         $this->client->clearLastError();
 
-        $result = Connection::command($method, $parameters);
+        $result = $this->runCommand($method, $parameters);
 
         if (self::isEmptyReply($result)) {
             $error = $this->client->getLastError();

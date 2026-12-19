@@ -6,6 +6,8 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
 use ErrorException;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Redis\Events\CommandExecuted;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Redis;
 use RedisException;
@@ -111,6 +113,28 @@ final class HealthyPathTest extends IntegrationTestCase
 
         $this->assertSame(0, $connection->exists('written'), 'discarded');
         $this->assertSame($client, $connection->client()->client('id'), 'on the same client');
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * A listener to Laravel's command events fails with an error worded like a failover, once the server has run the
+     * command.
+     */
+    public function test_a_command_whose_event_listener_fails_runs_once_and_the_error_is_raised_as_it_came(): void
+    {
+        $connection = $this->sentinelConnection();
+        $payload = ['event' => 'x'];
+        $connection->setEventDispatcher($events = new Dispatcher);
+        $events->listen(CommandExecuted::class, static fn (): string => $payload['socket']);
+
+        try {
+            $connection->incr('counted');
+            $this->fail('Expected the listener\'s own failure.');
+        } catch (ErrorException $exception) {
+            $this->assertSame('Undefined array key "socket"', $exception->getMessage());
+        }
+
+        $this->assertSame('1', Servers::node(Servers::MASTER)->get('counted'));
         $this->assertSame([], $this->logger->warnings());
     }
 
