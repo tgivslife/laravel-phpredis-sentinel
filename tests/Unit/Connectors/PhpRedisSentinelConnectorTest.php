@@ -985,6 +985,66 @@ final class PhpRedisSentinelConnectorTest extends TestCase
     }
 
     /**
+     * @return array<string, array{string}>
+     */
+    public static function sentinelsThatNameTheClientsNode(): array
+    {
+        return [
+            'the first sentinel names it' => ['10.0.0.9'],
+            'an outdated first sentinel names a dead node, the next one names it' => ['10.0.0.7'],
+        ];
+    }
+
+    /**
+     * Given the client in use, the connector tells whether the master has moved: it hands the client back when it has
+     * not, and opens no other to the node it is on.
+     */
+    #[DataProvider('sentinelsThatNameTheClientsNode')]
+    public function test_the_client_in_use_is_handed_back_while_the_sentinels_still_name_its_node(string $firstNames): void
+    {
+        $first = '10.0.0.9';
+
+        $connection = $this->connector([
+            's1:26379' => static function () use (&$first): array {
+                return [$first, '6379'];
+            },
+            's2:26379' => static fn (): array => ['10.0.0.9', '6379'],
+        ], deadMasters: ['10.0.0.7'])->connect($this->config('s1:26379,s2:26379'), []);
+
+        $rebuild = (new ReflectionProperty(PhpRedisConnection::class, 'connector'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $rebuild);
+        $this->forgetRecordings();
+        $first = $firstNames;
+
+        $this->assertSame($connection->client(), $rebuild(true, null, $connection->client()));
+        $this->assertSame([], $this->clients, 'none opened');
+    }
+
+    public function test_a_client_of_the_new_master_is_handed_over_once_the_sentinels_name_another_node(): void
+    {
+        $config = $this->config('s1:26379');
+        $answers = [['10.0.0.9', '6379'], ['10.0.0.9', '6380'], ['10.0.0.9', '6380']];
+
+        $connector = $this->connector(['s1:26379' => static function () use (&$answers): mixed {
+            return array_shift($answers);
+        }]);
+        $connection = $connector->connect($config, []);
+
+        $rebuild = (new ReflectionProperty(PhpRedisConnection::class, 'connector'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $rebuild);
+
+        $moved = $rebuild(true, null, $connection->client());
+
+        $this->assertSame($this->clients[1] ?? null, $moved);
+        $this->assertSame(1, $this->clients[1]->infoCalls, 'verified as the master');
+        $this->assertSame($moved, $rebuild(true, null, $moved), 'each client is known by its own node');
+
+        $connector->connect($config, []);
+        $this->assertSame(['10.0.0.9:6379', '10.0.0.9:6380', '10.0.0.9:6380'], $this->clientHosts, 'and cached');
+        $this->assertSame(3, $this->discoveries);
+    }
+
+    /**
      * @return array<string, array{array<string, mixed>, bool}>
      */
     public static function sentinelsThatWentAway(): array

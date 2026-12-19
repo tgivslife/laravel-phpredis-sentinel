@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use Illuminate\Queue\LuaScripts;
 use PHPUnit\Framework\Attributes\Group;
 use Redis;
+use RedisException;
+use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Child;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
@@ -114,6 +117,61 @@ final class ControlledFailoverTest extends IntegrationTestCase
         $this->assertLessThan(30, $result['seconds']);
         $this->assertSame($master, $result['port']);
         $this->assertCount(1, $result['warnings'], implode("\n", $result['warnings']));
+    }
+
+    /**
+     * With min-replicas-to-write, the old master refuses writes as soon as its replicas have left, long before it is
+     * demoted: held connections move then, on their next write.
+     */
+    public function test_held_connections_the_old_master_refuses_for_want_of_replicas_move_before_its_demotion(): void
+    {
+        $writes = [
+            'a command' => static fn (PhpRedisSentinelConnection $c): mixed => $c->set('command', '1'),
+            'a job pushed by a script' => static fn (PhpRedisSentinelConnection $c): mixed => $c->eval(LuaScripts::push(), 2, 'jobs', 'jobs:notify', 'job'),
+            'a pipeline' => static fn (PhpRedisSentinelConnection $c): mixed => $c->pipeline(static function (object $pipeline): void {
+                $pipeline->set('piped', '1');
+            }),
+            'a transaction' => static fn (PhpRedisSentinelConnection $c): mixed => $c->transaction(static function (object $multi): void {
+                $multi->set('queued', '1');
+            }),
+            'a pop, whose refusal phpredis hides' => static fn (PhpRedisSentinelConnection $c): mixed => $c->blpop('popped', 2),
+        ];
+        $connections = array_map(fn (): PhpRedisSentinelConnection => $this->sentinelConnection(), $writes);
+        $nodes = [Servers::MASTER, ...Servers::REPLICAS];
+
+        try {
+            foreach ($nodes as $port) {
+                Servers::node($port)->config('SET', 'min-replicas-to-write', '1');
+            }
+
+            $master = Servers::failover();
+            Servers::waitUntil(static fn (): bool => self::accepts($master), self::RECOVERY_SECONDS, 'the new master to have a replica');
+            Servers::node($master)->rpush('popped', 'element');
+
+            $this->assertFalse(self::accepts(Servers::MASTER));
+
+            $results = [];
+
+            foreach ($writes as $name => $write) {
+                $results[$name] = $write($connections[$name]);
+            }
+
+            $this->assertSame('master', Servers::role(Servers::MASTER), 'not demoted yet');
+        } finally {
+            foreach ($nodes as $port) {
+                Servers::node($port)->config('SET', 'min-replicas-to-write', '0');
+            }
+        }
+
+        // The script returns nothing, which phpredis answers with false.
+        $this->assertSame([true, false, [true], [true], ['popped', 'element']], array_values($results));
+        $this->assertSame(4, Servers::node($master)->exists('command', 'jobs', 'piped', 'queued'));
+        $this->assertSame(1, Servers::node($master)->lLen('jobs'), 'pushed once');
+        $this->assertCount(count($writes), $this->logger->warnings(), implode("\n", $this->logger->warnings()));
+
+        foreach ($connections as $name => $connection) {
+            $this->assertSame($master, $connection->client()->getPort(), $name);
+        }
     }
 
     public function test_a_pop_on_a_stale_cached_master_is_retried_on_the_new_master(): void
@@ -311,6 +369,18 @@ final class ControlledFailoverTest extends IntegrationTestCase
                 'read_timeout' => $connection->client()->getOption(Redis::OPT_READ_TIMEOUT),
             ];
         });
+    }
+
+    /**
+     * Whether the data node on the given port accepts a write.
+     */
+    private static function accepts(int $port): bool
+    {
+        try {
+            return Servers::node($port)->set('accepts', '1') === true;
+        } catch (RedisException) {
+            return false;
+        }
     }
 
     /**

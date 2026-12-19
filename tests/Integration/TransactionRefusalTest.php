@@ -22,7 +22,8 @@ use Throwable;
  * discarded before the refusal is raised, so the client is not left queuing every later command.
  *
  * `min-replicas-to-write` above the replicas the master has makes it refuse every write with NOREPLICAS, a refusal
- * the package does not retry. A demoted master refuses with READONLY, which it retries.
+ * the package does not retry while the sentinels name the same master. A demoted master refuses with READONLY, which
+ * it retries.
  */
 final class TransactionRefusalTest extends IntegrationTestCase
 {

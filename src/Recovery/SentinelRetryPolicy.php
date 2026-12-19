@@ -55,8 +55,9 @@ final class SentinelRetryPolicy
      * unavailable` from a server that hangs and stops reading. A server does not run a command it got half of.
      * `:bad length` is OpenSSL's, for a send on a TLS socket where a longer one was cut off, which PHP did not report.
      *
-     * `NOREPLICAS` is left out on purpose: after a failover the new master has no replica until the old one
-     * resyncs, which outlasts any budget, so retrying would only add the deadline to every write.
+     * `NOREPLICAS` is left out on purpose: after a failover the new master refuses writes with it until a replica has
+     * synced, which can outlast any budget, so retrying would only add the deadline to every write. One from a master
+     * that has been replaced is retried, as a {@see MasterMovedException}: the connection asks the sentinels.
      *
      * @var list<string>
      */
@@ -231,6 +232,10 @@ final class SentinelRetryPolicy
         // A budget that is already spent cannot be spent again; guards against nesting two policies.
         if ($exception instanceof SentinelFailoverException) {
             return false;
+        }
+
+        if ($exception instanceof MasterMovedException) {
+            return true;
         }
 
         if ($exception instanceof SentinelDiscoveryException) {

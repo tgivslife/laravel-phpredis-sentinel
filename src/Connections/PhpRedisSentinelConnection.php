@@ -14,6 +14,7 @@ use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\Recovery\MasterMovedException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
@@ -103,15 +104,16 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * The connector, kept with its real signature: Laravel's `$connector` property is documented as a bare callable.
      *
-     * @var (Closure(bool=, ?RecoveryDeadline=): Redis)|null
+     * @var (Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis)|null
      */
     private readonly ?Closure $rediscover;
 
     /**
      * The connector takes a refresh flag, `true` forcing a fresh discovery, and the deadline that clamps its waits.
+     * Given the client in use, it hands that back if its node is still the master.
      *
      * @param  Redis  $client  The connected phpredis client.
-     * @param  (callable(bool=, ?RecoveryDeadline=): Redis)|null  $connector  Builds a client.
+     * @param  (callable(bool=, ?RecoveryDeadline=, ?Redis=): Redis)|null  $connector  Builds a client.
      * @param  array<string, mixed>  $config  The connection configuration, discovery keys already stripped.
      * @param  SentinelRetryPolicy  $retryPolicy  The failover budget shared with the connector.
      * @param  LoggerInterface  $logger  Receives the warning when a scan restarts from the start cursor.
@@ -698,7 +700,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         [$position, $wait] = $timeout;
 
         if ($wait > 0) {
-            return $this->retryOnFailure(fn () => $this->pop($method, $parameters), wait: $wait);
+            return $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), wait: $wait);
         }
 
         return $this->popInSlices($method, $parameters, $position);
@@ -772,7 +774,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @template TResult
      *
-     * @param  callable(): TResult  $callback  The client operation.
+     * @param  callable(?RecoveryDeadline): TResult  $callback  The client operation.
      * @param  SentinelRetryPolicy|null  $policy  Overrides the connection's budget, for blocking operations.
      * @param  float|null  $wait  A blocking pop's timeout in seconds; null for everything else.
      * @param  bool  $opensTransaction  Whether the operation is transaction(), which opens a MULTI of its own.
@@ -799,20 +801,24 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                     $client = $this->client;
                     $openedByHand = $this->openedByHand();
 
+                    $attempt = static fn () => $callback($deadline);
+
                     try {
                         return $readTimeout === null
-                            ? $this->withReadTimeoutWithin($deadline, $callback)
-                            : $this->withReadTimeout($readTimeout, $callback);
-                    } catch (Throwable $exception) {
+                            ? $this->withReadTimeoutWithin($deadline, $attempt)
+                            : $this->withReadTimeout($readTimeout, $attempt);
+                    } catch (Throwable $failure) {
                         $failedOn = $client;
 
-                        $this->giveUpIfUnanswered($client, $exception);
+                        $this->giveUpIfUnanswered($client, $failure);
+
+                        $exception = $this->asMasterMoved($client, $failure, $deadline) ?? $failure;
 
                         if (($openedByHand || (! $opensTransaction && self::lostWatch($exception)))
                             && $this->retryPolicy->isRetryable($exception)) {
                             $this->abandonClient();
 
-                            throw new UnretriedFailure($exception);
+                            throw new UnretriedFailure($failure);
                         }
 
                         // Opened by hand: transaction() discards its own before the failure gets here.
@@ -836,6 +842,33 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             $this->clientIsStale = $this->client === $startedOn || $this->client === $failedOn;
 
             throw $exception;
+        }
+    }
+
+    /**
+     * A write refused with NOREPLICAS as the failover it is if the master has moved; null for any other failure, or if
+     * the sentinels still name the client's node, or cannot tell.
+     *
+     * Under `min-replicas-to-write` a master that has been replaced refuses writes once its replicas have left, and is
+     * demoted, which would tell the connection, only about 10 s after the sentinels named the new one. The refused
+     * command did not run. The new master refuses writes too until a replica has synced, and a master that has only
+     * lost its replicas until they are back: that refusal is raised, as waiting could take any time.
+     *
+     * The client found is not kept: the retry rediscovers, as after any failover.
+     *
+     * @param  Redis  $client  The client that was refused; untyped, as Laravel's `$client` property is.
+     */
+    private function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline): ?MasterMovedException
+    {
+        if ($this->rediscover === null || ! $failure instanceof RedisException
+            || $failure instanceof MasterMovedException || ! str_starts_with($failure->getMessage(), 'NOREPLICAS')) {
+            return null;
+        }
+
+        try {
+            return ($this->rediscover)(true, $deadline, $client) === $client ? null : new MasterMovedException($failure);
+        } catch (Throwable) {
+            return null;
         }
     }
 
@@ -1263,7 +1296,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         while (true) {
             $parameters[$position] = $slice = $this->finiteReadTimeout();
 
-            $result = $this->retryOnFailure(fn () => $this->pop($method, $parameters), wait: $slice);
+            $result = $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), wait: $slice);
 
             if (! self::isEmptyReply($result) || $this->client->getLastError() !== null) {
                 return $result;
@@ -1278,23 +1311,25 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * `false`, and for the other six pops returns them all as an empty reply, the text only in getLastError(). Among
      * them: READONLY from a node that is no longer master, such as one reached through a stale cached address, and
      * `UNBLOCKED … instance state changed` from a master demoted by a plain REPLICAOF. Those the retry policy
-     * classifies as failover-class are raised, so they are retried; any other, such as WRONGTYPE, stays an empty reply,
-     * as in Laravel. The text outlives later commands, so it is cleared first.
+     * classifies as failover-class are raised, so they are retried, as is a NOREPLICAS if the master has moved; any
+     * other, such as WRONGTYPE, stays an empty reply, as in Laravel. The text outlives later commands, so it is
+     * cleared first.
      *
      * @param  array<array-key, mixed>  $parameters
      *
      * @throws RedisException When the pop got a failover-class error reply.
      */
-    private function pop(string $method, array $parameters): mixed
+    private function pop(string $method, array $parameters, ?RecoveryDeadline $deadline): mixed
     {
         $this->client->clearLastError();
 
         $result = $this->runCommand($method, $parameters);
 
-        if (self::isEmptyReply($result)) {
-            $error = $this->client->getLastError();
+        if (self::isEmptyReply($result) && ($error = $this->client->getLastError()) !== null) {
+            $exception = new RedisException($error);
+            $exception = $this->asMasterMoved($this->client, $exception, $deadline) ?? $exception;
 
-            if ($error !== null && $this->retryPolicy->isRetryable($exception = new RedisException($error))) {
+            if ($this->retryPolicy->isRetryable($exception)) {
                 throw $exception;
             }
         }

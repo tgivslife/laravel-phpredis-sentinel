@@ -24,6 +24,7 @@ use Tgi\LaravelPhpRedisSentinel\Recovery\SystemClock;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Tgi\LaravelPhpRedisSentinel\Support\PhpRedisVersion;
 use Throwable;
+use WeakMap;
 
 /**
  * Opens a phpredis connection to whichever node the sentinels currently name as master.
@@ -88,6 +89,14 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     private readonly Closure $clients;
 
     /**
+     * The address each client was opened on, as the sentinels named it. phpredis would reconnect a closed client to
+     * answer getHost().
+     *
+     * @var WeakMap<Redis, array{0: string, 1: int}>
+     */
+    private readonly WeakMap $nodes;
+
+    /**
      * Clients come from SentinelClientFactory::make() and Laravel's createClient() unless a test passes its own.
      *
      * @param  LoggerInterface  $logger  Receives the retry warnings, a failed rediscovery named in the next one,
@@ -105,6 +114,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         $this->sentinelClients = new SentinelClientFactory;
         $this->sentinels = $sentinels ?? $this->sentinelClients->make(...);
         $this->clients = $clients ?? $this->createClient(...);
+        $this->nodes = new WeakMap;
     }
 
     /**
@@ -112,7 +122,8 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * The connection gets a client factory that rediscovers the master; only the first attempt of each connect()
      * passes `false`, which lets it use the cached address. Laravel's closure pins the address it started with,
-     * the old master after a failover.
+     * the old master after a failover. Given the client in use, the factory hands it back if its node is still the
+     * master, so that the connection can tell whether the master has moved.
      *
      * @param  array<string, mixed>  $config  A `database.redis.*` connection entry.
      * @param  array<string, mixed>  $options  The `database.redis.options` array.
@@ -164,12 +175,16 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
 
         $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
 
-        $connector = function (bool $refresh = true, ?RecoveryDeadline $deadline = null) use (
+        $connector = function (bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null) use (
             $config, $clientConfig, $service, $hosts, $sentinelTimeout, $cacheKey, $timeout, $readTimeout, $policy,
         ): Redis {
             $failures = [];
 
             foreach ($this->namedMasters($config, $service, $hosts, $sentinelTimeout, $cacheKey, $refresh, $deadline) as [$host, $port]) {
+                if ($current !== null && ($this->nodes[$current] ?? null) === [$host, $port]) {
+                    return $current;
+                }
+
                 try {
                     // Sentinels that name different nodes disagree, so a second node is checked on a first attempt too.
                     $client = $this->openClient(
@@ -190,7 +205,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
                     continue;
                 }
 
-                self::$resolvedMasters[$cacheKey] = [$host, $port];
+                self::$resolvedMasters[$cacheKey] = $this->nodes[$client] = [$host, $port];
 
                 return $client;
             }

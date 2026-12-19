@@ -19,6 +19,7 @@ use ReflectionProperty;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\FakeClock;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\LosingClient;
@@ -1152,7 +1153,12 @@ final class OpenedByHandTest extends TestCase
      */
     private function connection(LosingClient $client, LosingClient $replacement, bool $named = false, array $rediscoveryFailures = [], int $attempts = 3): PhpRedisSentinelConnection
     {
-        $connector = function (bool $refresh = false) use ($replacement, &$rediscoveryFailures): LosingClient {
+        $connector = function (bool $refresh = false, ?RecoveryDeadline $deadline = null, ?LosingClient $current = null) use ($replacement, &$rediscoveryFailures): LosingClient {
+            // Asked after a NOREPLICAS whether the master has moved: here it never has.
+            if ($current !== null) {
+                return $current;
+            }
+
             $this->refreshes[] = $refresh;
 
             $failure = array_shift($rediscoveryFailures);
