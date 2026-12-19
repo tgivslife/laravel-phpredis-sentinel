@@ -34,6 +34,7 @@ final class HungMasterWriteTest extends IntegrationTestCase
         $this->assertContains($master, Servers::REPLICAS);
         $this->assertSame(self::VALUE_BYTES, Servers::node($master)->strlen('big'));
         $this->assertStringContainsString('errno=11 Resource temporarily unavailable', $this->logger->warnings()[0]);
+        $this->assertStringContainsString(', set did not run, ', $this->logger->warnings()[0]);
     }
 
     /**

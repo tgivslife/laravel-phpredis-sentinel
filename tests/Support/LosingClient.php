@@ -33,6 +33,10 @@ use Throwable;
  * A late failure (`$late`) gives up on a reply still on its way: the socket stays open, and from then on each call is
  * answered with the reply to the one before it, the first with LATE_REPLY, until the socket is closed.
  *
+ * It counts the bytes it has sent, as phpredis does: a pipeline's with the EXEC that sends it. The lost connection is
+ * one phpredis finds before it sends the call, unless `$sent` says that only the reply was lost, which can read the
+ * same. An error reply, a late reply and a send cut off midway have sent something.
+ *
  * Clients given one log (`$log`) append each network call to it, with themselves, the failing call included, so the
  * order of calls across a client and its replacement shows.
  */
@@ -48,7 +52,14 @@ final class LosingClient
      *
      * @var list<string>
      */
-    private const array LOCAL = ['getoption', 'setoption', 'close', 'getlasterror', 'clearlasterror', 'isconnected', 'getmode'];
+    private const array LOCAL = [
+        'getoption', 'setoption', 'close', 'getlasterror', 'clearlasterror', 'isconnected', 'getmode', 'gettransferredbytes',
+    ];
+
+    /**
+     * How many bytes every call counts as.
+     */
+    private const int CALL_BYTES = 21;
 
     /**
      * Every call, in order, lower-cased.
@@ -100,6 +111,11 @@ final class LosingClient
     private bool $broken = false;
 
     /**
+     * How many bytes it has sent, over every socket it had.
+     */
+    private int $bytesSent = 0;
+
+    /**
      * @param  Throwable|null  $failure  What the first network call throws; null for a client that never fails.
      * @param  string|null  $failAt  Fail the first call to this method instead of the first network call.
      * @param  bool  $errorReply  Whether the failure is an error reply, leaving the socket open and the mode as it was.
@@ -112,6 +128,7 @@ final class LosingClient
      * @param  bool  $late  Whether the failure gives up on a reply still on its way, leaving the socket open.
      * @param  float  $takes  How long the call that fails takes, in seconds.
      * @param  float  $readTimeout  The read timeout the client reports, in seconds.
+     * @param  bool  $sent  Whether the call was sent before the connection was lost, so that the server may run it.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -124,6 +141,7 @@ final class LosingClient
         private readonly bool $late = false,
         private readonly float $takes = 0.0,
         private readonly float $readTimeout = 2.0,
+        private readonly bool $sent = false,
     ) {}
 
     /**
@@ -161,10 +179,18 @@ final class LosingClient
                 : "SSL operation failed with code 1. OpenSSL Error messages:\nerror:0A00010F:SSL routines::bad length"));
         }
 
+        // pipeline() and what it queues only reach the server with the EXEC that ends it.
+        $bytes = $method === 'pipeline' || ($this->mode === Redis::PIPELINE && ($method !== 'exec' || $this->nestedTransactions > 0))
+            ? 0
+            : self::CALL_BYTES;
+
         if ($this->failure !== null && ($this->failAt === null || $this->failAt === $method) && $this->passes-- <= 0) {
+            $this->bytesSent += $this->sent || $this->errorReply || $this->late ? $bytes : 0;
+
             return $this->fail($method, $this->failure);
         }
 
+        $this->bytesSent += $bytes;
         $this->connected = true;
 
         $reply = match ($method) {
@@ -205,6 +231,7 @@ final class LosingClient
             'getmode' => $this->mode,
             'isconnected' => $this->connected,
             'getlasterror' => $this->lastError,
+            'gettransferredbytes' => [$this->bytesSent, 0],
             default => true,
         };
     }

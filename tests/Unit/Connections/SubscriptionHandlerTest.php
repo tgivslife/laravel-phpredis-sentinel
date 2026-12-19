@@ -798,6 +798,14 @@ final class SubscriptionHandlerTest extends TestCase
                 return $this->mode;
             }
 
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
+            }
+
             public function getOption(int $option): float
             {
                 return 2.0;

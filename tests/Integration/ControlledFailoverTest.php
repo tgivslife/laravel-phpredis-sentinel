@@ -169,6 +169,11 @@ final class ControlledFailoverTest extends IntegrationTestCase
         $this->assertSame(1, Servers::node($master)->lLen('jobs'), 'pushed once');
         $this->assertCount(count($writes), $this->logger->warnings(), implode("\n", $this->logger->warnings()));
 
+        // Refused, but a pipeline's first commands may have run before the replicas left.
+        foreach (['set did not', 'eval did not', 'pipeline may have', 'transaction did not', 'blpop did not'] as $i => $outcome) {
+            $this->assertStringContainsString(", {$outcome} run, ", $this->logger->warnings()[$i]);
+        }
+
         foreach ($connections as $name => $connection) {
             $this->assertSame($master, $connection->client()->getPort(), $name);
         }
@@ -191,6 +196,7 @@ final class ControlledFailoverTest extends IntegrationTestCase
         $this->assertSame($master, $connection->client()->getPort());
         $this->assertCount(1, $this->logger->warnings());
         $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
+        $this->assertStringContainsString(', blpop did not run, ', $this->logger->warnings()[0]);
     }
 
     public function test_held_commands_a_pipeline_and_a_transaction_heal_on_the_new_master(): void
@@ -225,8 +231,10 @@ final class ControlledFailoverTest extends IntegrationTestCase
         }
 
         // The count alone would pass a reconnect to the demoted node too: one READONLY there, then the same retry.
-        foreach ($this->logger->warnings() as $warning) {
+        foreach (['set', 'pipeline', 'transaction'] as $i => $name) {
+            $warning = $this->logger->warnings()[$i];
             $this->assertStringContainsString('Connection lost', $warning, 'the held socket failed; phpredis did not reconnect it to the demoted node');
+            $this->assertStringContainsString(", {$name} did not run, ", $warning);
         }
 
         $this->assertSame(['command', 'pipeline', 'transaction'], Servers::node($master)->mget(['after', 'piped', 'transacted']));
@@ -275,6 +283,10 @@ final class ControlledFailoverTest extends IntegrationTestCase
         foreach ($this->logger->warnings() as $warning) {
             $this->assertMatchesRegularExpression('/read error on connection|socket error on read socket/', $warning);
         }
+
+        // The hung master has the pipeline, and runs it if it comes back; of the transaction it has the MULTI.
+        $this->assertStringContainsString(', pipeline may have run, ', $this->logger->warnings()[0]);
+        $this->assertStringContainsString(', transaction did not run, ', $this->logger->warnings()[1]);
 
         $this->assertSame($master, $pipeline->client()->getPort());
         $this->assertSame($master, $transaction->client()->getPort());

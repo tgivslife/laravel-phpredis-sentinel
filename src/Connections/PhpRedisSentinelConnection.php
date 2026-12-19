@@ -9,6 +9,7 @@ use ErrorException;
 use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Redis\Events\CommandExecuted;
 use Illuminate\Redis\Events\CommandFailed;
+use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 use Redis;
 use RedisException;
@@ -30,6 +31,7 @@ use Throwable;
  * A failover-class error reply that phpredis leaves behind an empty reply, such as READONLY, is retried too.
  *
  * A retry may repeat work: a write whose reply was lost, a whole pipeline, or the keys a scan already returned.
+ * Its warning says whether the failed attempt may have run: see mayHaveRun().
  *
  * Nothing is retried inside a transaction, pipeline or WATCH opened by hand: the retry would run on a new client,
  * outside it. The failure is raised as phpredis raised it, and the next operation rebuilds the client.
@@ -61,6 +63,13 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     private const float NO_LIMIT_STANDIN_SECONDS = 2.0;
 
     /**
+     * How the error replies begin that are retried, and that a server gives instead of running the command.
+     *
+     * @var list<string>
+     */
+    private const array REFUSALS = ['LOADING', 'MASTERDOWN', 'NOREPLICAS', 'READONLY', 'UNBLOCKED'];
+
+    /**
      * Whether an exhausted budget left the client dead, to be rebuilt before the next operation.
      */
     private bool $clientIsStale = false;
@@ -75,6 +84,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * WATCH.
      */
     private bool $watchEndsWithPipeline = false;
+
+    /**
+     * How many bytes phpredis had sent just before transaction() called for its EXEC; null until the attempt gets
+     * there.
+     */
+    private ?int $sentBeforeExec = null;
 
     /**
      * The pipeline pipeline() handed back open, in phpredis the client itself, until the connection sees it sent.
@@ -217,7 +232,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     #[\Override]
     public function scan($cursor, $options = [])
     {
-        return $this->retryScan($cursor, fn ($cursor) => parent::scan($cursor, $options));
+        return $this->retryScan('scan', $cursor, fn ($cursor) => parent::scan($cursor, $options));
     }
 
     /**
@@ -228,7 +243,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     #[\Override]
     public function zscan($key, $cursor, $options = [])
     {
-        return $this->retryScan($cursor, fn ($cursor) => parent::zscan($key, $cursor, $options));
+        return $this->retryScan('zscan', $cursor, fn ($cursor) => parent::zscan($key, $cursor, $options));
     }
 
     /**
@@ -239,7 +254,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     #[\Override]
     public function hscan($key, $cursor, $options = [])
     {
-        return $this->retryScan($cursor, fn ($cursor) => parent::hscan($key, $cursor, $options));
+        return $this->retryScan('hscan', $cursor, fn ($cursor) => parent::hscan($key, $cursor, $options));
     }
 
     /**
@@ -250,7 +265,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     #[\Override]
     public function sscan($key, $cursor, $options = [])
     {
-        return $this->retryScan($cursor, fn ($cursor) => parent::sscan($key, $cursor, $options));
+        return $this->retryScan('sscan', $cursor, fn ($cursor) => parent::sscan($key, $cursor, $options));
     }
 
     /**
@@ -270,7 +285,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     #[\Override]
     public function pipeline(?callable $callback = null)
     {
-        return $this->retryOnFailure(fn () => $this->runOpened($this->client->pipeline(), $callback, pipelined: true));
+        return $this->retryOnFailure(fn () => $this->runOpened($this->client->pipeline(), $callback, pipelined: true), 'pipeline');
     }
 
     /**
@@ -288,7 +303,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     public function transaction(?callable $callback = null)
     {
         try {
-            return $this->retryOnFailure(fn () => $this->runOpened($this->openTransaction(), $callback), opensTransaction: true);
+            return $this->retryOnFailure(fn () => $this->runOpened($this->openTransaction(), $callback), 'transaction');
         } finally {
             if ($callback !== null) {
                 $this->watching = false;
@@ -496,6 +511,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         try {
             self::runCallback($opened, $callback);
 
+            if (! $pipelined) {
+                $this->sentBeforeExec = self::bytesSent($opened);
+            }
+
             $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
             $start = microtime(true);
             $result = $opened->exec();
@@ -607,7 +626,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 $this->giveUpOutOfStep($client);
                 $this->leaveUnfinished($subscription);
             }
-        }, $this->retryPolicy->forBlockingOperations());
+        }, policy: $this->retryPolicy->forBlockingOperations());
     }
 
     /**
@@ -694,13 +713,13 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $timeout = $this->blockingTimeout($method, $parameters);
 
         if ($timeout === null || $timeout[1] < 0) {
-            return $this->retryOnFailure(fn () => $this->runCommand($method, $parameters));
+            return $this->retryOnFailure(fn () => $this->runCommand($method, $parameters), strtolower($method));
         }
 
         [$position, $wait] = $timeout;
 
         if ($wait > 0) {
-            return $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), wait: $wait);
+            return $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), strtolower($method), wait: $wait);
         }
 
         return $this->popInSlices($method, $parameters, $position);
@@ -775,9 +794,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @template TResult
      *
      * @param  callable(?RecoveryDeadline): TResult  $callback  The client operation.
+     * @param  string|null  $operation  The command, `pipeline` or `transaction`, the last opening a MULTI of its own;
+     *                                  null for a subscription, which a retry does not repeat.
      * @param  SentinelRetryPolicy|null  $policy  Overrides the connection's budget, for blocking operations.
      * @param  float|null  $wait  A blocking pop's timeout in seconds; null for everything else.
-     * @param  bool  $opensTransaction  Whether the operation is transaction(), which opens a MULTI of its own.
      * @return TResult
      *
      * @throws SentinelFailoverException When the retry budget is spent (the last failure as previous, if any).
@@ -785,21 +805,32 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     private function retryOnFailure(
         callable $callback,
+        ?string $operation = null,
         ?SentinelRetryPolicy $policy = null,
         ?float $wait = null,
-        bool $opensTransaction = false,
     ): mixed {
         $this->reclaimHandedOut();
 
         $startedOn = $this->client;
         $failedOn = null;
+        /** @var bool $mayHaveRun */
+        $mayHaveRun = false;
 
         try {
             return ($policy ?? $this->retryPolicy)->run(
-                function (?RecoveryDeadline $deadline) use ($callback, $wait, $opensTransaction, &$failedOn) {
+                function (?RecoveryDeadline $deadline) use ($callback, $operation, $wait, &$failedOn, &$mayHaveRun) {
+                    // Until the client is ready, nothing is sent.
+                    $mayHaveRun = false;
+
                     $readTimeout = $this->startAttempt($deadline, $wait);
                     $client = $this->client;
                     $openedByHand = $this->openedByHand();
+                    $opensTransaction = $operation === 'transaction';
+                    $sentBefore = self::bytesSent($client);
+
+                    if ($opensTransaction) {
+                        $this->sentBeforeExec = null;
+                    }
 
                     $attempt = static fn () => $callback($deadline);
 
@@ -809,6 +840,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                             : $this->withReadTimeout($readTimeout, $attempt);
                     } catch (Throwable $failure) {
                         $failedOn = $client;
+                        $mayHaveRun = $this->mayHaveRun($client, $failure, $operation, $sentBefore);
 
                         $this->giveUpIfUnanswered($client, $failure);
 
@@ -833,6 +865,9 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 $this->refreshClient(...),
                 sprintf('connection [%s]', $this->getName() ?? 'unknown'),
                 max(0, (int) ceil(($wait ?? 0) * 1000)),
+                $operation === null ? null : function () use ($operation, &$mayHaveRun): string {
+                    return $operation.($mayHaveRun ? ' may have run' : ' did not run');
+                },
             );
         } catch (UnretriedFailure $unretried) {
             throw $unretried->failure;
@@ -843,6 +878,58 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
 
             throw $exception;
         }
+    }
+
+    /**
+     * Whether a failed attempt may have run, for a pipeline in part: false only when it surely did not.
+     *
+     * Redis runs a command once it has all of it, and phpredis can word a command it never sent as one whose reply was
+     * lost, `Connection lost`, so its count of the bytes it has sent tells them apart. A send that failed midway is a
+     * notice, which begins with phpredis's method, as raiseIfCutOff()'s message does; a reply that never came is a
+     * RedisException. phpredis logs in again before it sends the command, which counts as bytes sent too.
+     *
+     * Of a pipeline, the server runs every command it has got: those before the one that was cut off, or that came
+     * first, if the master was demoted in the middle of it and refused the rest. Of a transaction it runs nothing
+     * before the EXEC, and everything then, so a refusal after it comes from a script in it, among commands that ran.
+     * An EXEC the callback sends itself is not seen.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     * @param  int  $sentBefore  How many bytes it had sent when the attempt began.
+     */
+    private function mayHaveRun($client, Throwable $failure, ?string $operation, int $sentBefore): bool
+    {
+        if ($operation === 'transaction') {
+            if ($this->sentBeforeExec === null) {
+                return false;
+            }
+
+            $sentBefore = $this->sentBeforeExec;
+        }
+
+        $message = $failure->getMessage();
+
+        if (self::bytesSent($client) === $sentBefore || str_ends_with($message, 'failed while reconnecting')) {
+            return false;
+        }
+
+        return match ($operation) {
+            'pipeline' => true,
+            'transaction' => ! str_starts_with($message, 'Redis::'),
+            default => ! Str::startsWith($message, ['Redis::', ...self::REFUSALS]),
+        };
+    }
+
+    /**
+     * How many bytes phpredis has sent for the client so far, over every socket it had.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     */
+    private static function bytesSent($client): int
+    {
+        /** @var array{int, int} $bytes Sent and received, which PHPStan takes for a list of such pairs. */
+        $bytes = $client->getTransferredBytes();
+
+        return $bytes[0];
     }
 
     /**
@@ -927,7 +1014,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  callable(mixed): TResult  $scan  Runs one page from the given cursor.
      * @return TResult
      */
-    private function retryScan(mixed $cursor, callable $scan): mixed
+    private function retryScan(string $method, mixed $cursor, callable $scan): mixed
     {
         $client = $this->client;
         $attempts = 0;
@@ -949,7 +1036,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             }
 
             return $scan($restart ? null : $cursor);
-        });
+        }, $method);
     }
 
     /**
@@ -1296,7 +1383,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         while (true) {
             $parameters[$position] = $slice = $this->finiteReadTimeout();
 
-            $result = $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), wait: $slice);
+            $result = $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), strtolower($method), wait: $slice);
 
             if (! self::isEmptyReply($result) || $this->client->getLastError() !== null) {
                 return $result;

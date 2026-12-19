@@ -40,6 +40,30 @@ final class MidWriteResetTest extends IntegrationTestCase
             $this->assertSame(self::VALUE_BYTES, Servers::node(Servers::MASTER)->strlen('big'));
             $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
             $this->assertStringContainsString('errno=104 Connection reset by peer', $this->logger->warnings()[0]);
+            $this->assertStringContainsString(', set did not run, ', $this->logger->warnings()[0]);
+        });
+    }
+
+    /**
+     * The server runs what it has got of a pipeline, so a command before the one that was cut off runs again with the
+     * retry. The warning says so.
+     */
+    public function test_a_pipeline_reset_mid_send_has_run_in_part_and_is_sent_again_whole(): void
+    {
+        $this->withTheBulkLimitLowered(function (): void {
+            $connection = $this->sentinelConnection();
+            $lifter = $this->liftTheLimitOnceAWriteIsRejected();
+
+            $replies = $connection->pipeline(static function (Redis $pipeline): void {
+                $pipeline->incr('runs');
+                $pipeline->set('big', str_repeat('x', self::VALUE_BYTES));
+            });
+
+            $this->assertSame([2, true], $replies, 'the first command ran twice');
+            $this->assertBackgroundSucceeded($lifter);
+            $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
+            $this->assertStringContainsString('errno=104 Connection reset by peer', $this->logger->warnings()[0]);
+            $this->assertStringContainsString(', pipeline may have run, ', $this->logger->warnings()[0]);
         });
     }
 
@@ -56,15 +80,17 @@ final class MidWriteResetTest extends IntegrationTestCase
 
             $replies = $connection->transaction(static function (Redis $transaction) use (&$runs): void {
                 $runs++;
+                $transaction->incr('runs');
                 $transaction->set('big', str_repeat('x', self::VALUE_BYTES));
             });
 
-            $this->assertSame([true], $replies);
+            $this->assertSame([1, true], $replies, 'nothing of the first attempt ran');
             $this->assertSame(2, $runs);
             $this->assertBackgroundSucceeded($lifter);
             $this->assertSame(self::VALUE_BYTES, Servers::node(Servers::MASTER)->strlen('big'));
             $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
             $this->assertStringContainsString('errno=104 Connection reset by peer', $this->logger->warnings()[0]);
+            $this->assertStringContainsString(', transaction did not run, ', $this->logger->warnings()[0]);
         });
     }
 

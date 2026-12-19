@@ -168,12 +168,21 @@ final class TlsTest extends IntegrationTestCase
     }
 
     /**
-     * @return iterable<string, array{Closure(PhpRedisSentinelConnection, string): mixed, mixed}>
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection, string): mixed, mixed, string}>
      */
     public static function largeWrites(): iterable
     {
-        yield 'a command' => [static fn (PhpRedisSentinelConnection $c, string $value): mixed => $c->set('big', $value), true];
-        yield 'a pipeline' => [static fn (PhpRedisSentinelConnection $c, string $value): mixed => $c->pipeline(static fn (Redis $p) => $p->set('big', $value)), [true]];
+        // the write, its reply, what the warning says
+        yield 'a command' => [
+            static fn (PhpRedisSentinelConnection $c, string $value): mixed => $c->set('big', $value),
+            true,
+            'set did not run',
+        ];
+        yield 'a pipeline' => [
+            static fn (PhpRedisSentinelConnection $c, string $value): mixed => $c->pipeline(static fn (Redis $p) => $p->set('big', $value)),
+            [true],
+            'pipeline may have run',
+        ];
     }
 
     /**
@@ -183,7 +192,7 @@ final class TlsTest extends IntegrationTestCase
      * @param  Closure(PhpRedisSentinelConnection, string): mixed  $write
      */
     #[DataProvider('largeWrites')]
-    public function test_a_large_write_to_a_master_that_hangs_lands_on_the_new_master(Closure $write, mixed $reply): void
+    public function test_a_large_write_to_a_master_that_hangs_lands_on_the_new_master(Closure $write, mixed $reply, string $outcome): void
     {
         $connection = $this->tlsConnection(self::OUTLASTS_A_FAILOVER);
         $this->assertTrue($connection->ping());
@@ -199,6 +208,7 @@ final class TlsTest extends IntegrationTestCase
         }
 
         $this->assertStringContainsString('connection lost, the server stopped reading', $this->logger->warnings()[0]);
+        $this->assertStringContainsString(", {$outcome}, ", $this->logger->warnings()[0]);
     }
 
     /**
@@ -228,6 +238,7 @@ final class TlsTest extends IntegrationTestCase
         }
 
         $this->assertStringContainsString('bad length', $this->logger->warnings()[0]);
+        $this->assertStringContainsString(', transaction did not run, ', $this->logger->warnings()[0]);
     }
 
     /**

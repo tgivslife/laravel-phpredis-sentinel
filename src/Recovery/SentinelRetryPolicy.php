@@ -156,13 +156,19 @@ final class SentinelRetryPolicy
      *                                                         Returns why the rediscovery failed, or null.
      * @param  string  $context  Names the caller in the log lines and the give-up message.
      * @param  int<0, max>  $expectedWaitMs  How long each attempt is expected to wait, in milliseconds.
+     * @param  (callable(): string)|null  $outcome  Says, for the warning, whether the attempt that failed may have run.
      * @return TResult The first successful result.
      *
      * @throws SentinelFailoverException When the attempt budget or the deadline is spent.
      * @throws Throwable Anything that is not failover-class, propagated untouched.
      */
-    public function run(callable $operation, callable $onRetry, string $context, int $expectedWaitMs = 0): mixed
-    {
+    public function run(
+        callable $operation,
+        callable $onRetry,
+        string $context,
+        int $expectedWaitMs = 0,
+        ?callable $outcome = null,
+    ): mixed {
         $attempts = 0;
         $startedAt = $this->clock->now();
         $deadline = $this->deadlineFrom($startedAt);
@@ -197,11 +203,12 @@ final class SentinelRetryPolicy
                 $attempts++;
 
                 $this->logger->warning(sprintf(
-                    'Redis sentinel %s: retryable failure (attempt %d/%d, %dms elapsed), rediscovering master: %s%s',
+                    'Redis sentinel %s: retryable failure (attempt %d/%d, %dms elapsed)%s, rediscovering master: %s%s',
                     $context,
                     $attempts,
                     $this->attempts,
                     $elapsedMs,
+                    $outcome === null ? '' : ", {$outcome()}",
                     $exception->getMessage(),
                     self::rediscoveryClause($rediscoveryFailure),
                 ));

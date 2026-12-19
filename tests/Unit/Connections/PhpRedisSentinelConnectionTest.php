@@ -117,6 +117,14 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return Redis::ATOMIC;
             }
 
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
+            }
+
             public function isConnected(): bool
             {
                 return true;
@@ -178,6 +186,14 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function getMode(): int
             {
                 return Redis::ATOMIC;
+            }
+
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
             }
 
             public function isConnected(): bool
@@ -302,6 +318,14 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return Redis::ATOMIC;
             }
 
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
+            }
+
             public function isConnected(): bool
             {
                 return true;
@@ -361,6 +385,14 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function getMode(): int
             {
                 return Redis::ATOMIC;
+            }
+
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
             }
 
             public function isConnected(): bool
@@ -457,6 +489,14 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return Redis::ATOMIC;
             }
 
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
+            }
+
             public function isConnected(): bool
             {
                 return true;
@@ -544,6 +584,14 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function getMode(): int
             {
                 return Redis::ATOMIC;
+            }
+
+            /**
+             * @return array{int, int}
+             */
+            public function getTransferredBytes(): array
+            {
+                return [0, 0];
             }
 
             public function isConnected(): bool
@@ -1014,8 +1062,8 @@ final class PhpRedisSentinelConnectionTest extends TestCase
 
         $this->assertSame('PONG', $connection->command('ping'));
         $this->assertSame([
-            'Redis sentinel connection [unknown]: retryable failure (attempt 1/3, 0ms elapsed), rediscovering master: Connection lost',
-            'Redis sentinel connection [unknown]: retryable failure (attempt 2/3, 0ms elapsed), rediscovering master: Connection lost; last rediscovery failed: no master yet',
+            'Redis sentinel connection [unknown]: retryable failure (attempt 1/3, 0ms elapsed), ping did not run, rediscovering master: Connection lost',
+            'Redis sentinel connection [unknown]: retryable failure (attempt 2/3, 0ms elapsed), ping did not run, rediscovering master: Connection lost; last rediscovery failed: no master yet',
         ], $this->logger->warnings());
     }
 

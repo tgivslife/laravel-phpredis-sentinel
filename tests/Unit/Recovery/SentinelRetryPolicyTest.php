@@ -97,6 +97,31 @@ final class SentinelRetryPolicyTest extends TestCase
         ], $this->logger->warnings(), 'the third rediscovery failed too, but the attempt after it succeeded');
     }
 
+    /**
+     * The caller knows whether the attempt may have run, and is asked at every retry. Opening a connection has nothing
+     * to say.
+     */
+    public function test_each_warning_says_what_the_caller_knows_of_the_attempt(): void
+    {
+        $outcomes = ['set may have run', 'set did not run'];
+
+        $this->policy()->run(
+            function () use (&$outcomes): string {
+                return $outcomes === [] ? 'OK' : throw new RedisException('Connection lost');
+            },
+            fn (): ?string => null,
+            'test',
+            outcome: function () use (&$outcomes): string {
+                return (string) array_shift($outcomes);
+            },
+        );
+
+        $this->assertSame([
+            'Redis sentinel test: retryable failure (attempt 1/3, 0ms elapsed), set may have run, rediscovering master: Connection lost',
+            'Redis sentinel test: retryable failure (attempt 2/3, 0ms elapsed), set did not run, rediscovering master: Connection lost',
+        ], $this->logger->warnings());
+    }
+
     public function test_a_give_up_names_the_last_rediscovery_failure(): void
     {
         try {
