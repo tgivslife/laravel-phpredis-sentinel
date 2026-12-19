@@ -550,6 +550,9 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         try {
             $result = $this->client->{$method}(...$parameters);
         } catch (Throwable $exception) {
+            // Before the event, whose listeners may run a command on this client.
+            $this->giveUpIfUnanswered($this->client, $exception);
+
             $this->dispatchEvent(new CommandFailed($method, $this->parseParametersForEvent($parameters), $exception, $this));
 
             throw $exception;
@@ -630,6 +633,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                             : $this->withReadTimeout($readTimeout, $callback);
                     } catch (Throwable $exception) {
                         $failedOn = $client;
+
+                        $this->giveUpIfUnanswered($client, $exception);
 
                         if (($openedByHand || (! $opensTransaction && self::lostWatch($exception)))
                             && $this->retryPolicy->isRetryable($exception)) {
@@ -852,8 +857,26 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Give up on a client whose pipeline's EXEC failed, or answered false, with its socket still up: it may hold
-     * replies phpredis never read, which later commands would read as their own.
+     * Give up on a client that failed before it had read the whole reply, with its socket still up: the next command
+     * would read what is still to come as its own reply.
+     *
+     * phpredis leaves the socket open when a value stops halfway, and for some commands, EVAL, raw ones and the scans
+     * among them, when no reply comes in time at all. An error reply is a whole one, and its text is phpredis's last
+     * error. Any other RedisException counts, whatever its message: a needless close costs a reconnect.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     */
+    private function giveUpIfUnanswered($client, Throwable $exception): void
+    {
+        if ($exception instanceof RedisException && $client->getLastError() !== $exception->getMessage()) {
+            $this->giveUpOutOfStep($client, retried: $this->retryPolicy->isRetryable($exception));
+        }
+    }
+
+    /**
+     * Give up on a client that may hold replies phpredis never read, which later commands would read as their own:
+     * one that stopped waiting for a reply, or whose pipeline's EXEC failed, or answered false, with its socket still
+     * up.
      *
      * Inside a pipeline, phpredis reads a transaction's replies expecting QUEUED for each command and stops at the
      * first refusal, raised (NOREPLICAS, READONLY) or answered with false (an error reply starting ERR), leaving the

@@ -102,6 +102,16 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return 'PONG';
             }
 
+            public function getLastError(): ?string
+            {
+                return null;
+            }
+
+            public function close(): bool
+            {
+                return true;
+            }
+
             public function getMode(): int
             {
                 return Redis::ATOMIC;
@@ -148,6 +158,16 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function ping(): never
             {
                 throw new RedisException('Connection lost');
+            }
+
+            public function getLastError(): ?string
+            {
+                return null;
+            }
+
+            public function close(): bool
+            {
+                return true;
             }
 
             public function getMode(): int
@@ -262,6 +282,16 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 };
             }
 
+            public function getLastError(): ?string
+            {
+                return null;
+            }
+
+            public function close(): bool
+            {
+                return true;
+            }
+
             public function getMode(): int
             {
                 return Redis::ATOMIC;
@@ -345,6 +375,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                     $this->readTimeouts[] = (float) $value;
                 }
 
+                return true;
+            }
+
+            public function close(): bool
+            {
                 return true;
             }
 
@@ -432,6 +467,16 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return true;
             }
 
+            public function getLastError(): ?string
+            {
+                return null;
+            }
+
+            public function close(): bool
+            {
+                return true;
+            }
+
             /**
              * @return list<string>
              */
@@ -479,6 +524,16 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 }
 
                 return 1;
+            }
+
+            public function getLastError(): ?string
+            {
+                return null;
+            }
+
+            public function close(): bool
+            {
+                return true;
             }
 
             public function getMode(): int

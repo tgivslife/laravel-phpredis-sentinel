@@ -27,11 +27,19 @@ use Throwable;
  * throw (`$thrown` false) is answered with false. `close()` closes the socket too, and the next network call that
  * answers opens it again, as phpredis reconnects on the next command.
  *
+ * A late failure (`$late`) gives up on a reply still on its way: the socket stays open, and from then on each call is
+ * answered with the reply to the one before it, the first with LATE_REPLY, until the socket is closed.
+ *
  * Clients given one log (`$log`) append each network call to it, with themselves, the failing call included, so the
  * order of calls across a client and its replacement shows.
  */
 final class LosingClient
 {
+    /**
+     * The reply a late failure gave up on.
+     */
+    public const string LATE_REPLY = 'the late reply';
+
     /**
      * Method names that never reach the server.
      *
@@ -79,6 +87,11 @@ final class LosingClient
     private ?string $lastError = null;
 
     /**
+     * The reply the socket holds unread, which the next network call gets instead of its own; null for none.
+     */
+    private mixed $unread = null;
+
+    /**
      * @param  Throwable|null  $failure  What the first network call throws; null for a client that never fails.
      * @param  string|null  $failAt  Fail the first call to this method instead of the first network call.
      * @param  bool  $errorReply  Whether the failure is an error reply, leaving the socket open and the mode as it was.
@@ -88,6 +101,7 @@ final class LosingClient
      * @param  bool  $thrown  Whether phpredis throws the failure; it answers an error reply starting `ERR`, other
      *                        than `ERR AUTH`, with false.
      * @param  list<mixed>  $replies  What an exec() that ends a pipeline or transaction answers.
+     * @param  bool  $late  Whether the failure gives up on a reply still on its way, leaving the socket open.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -97,6 +111,7 @@ final class LosingClient
         private readonly ?ArrayObject $log = null,
         private readonly bool $thrown = true,
         private readonly array $replies = [],
+        private readonly bool $late = false,
     ) {}
 
     /**
@@ -134,15 +149,21 @@ final class LosingClient
 
         $this->connected = true;
 
-        return match ($method) {
+        $reply = match ($method) {
             'pipeline', 'multi' => $this->open($method),
             'exec', 'discard' => $this->end($method),
             default => $this->mode === Redis::ATOMIC ? $this->answer($method) : $this,
         };
+
+        if ($this->unread !== null) {
+            [$reply, $this->unread] = [$this->unread, $reply];
+        }
+
+        return $reply;
     }
 
     /**
-     * Answer a call that never reaches the server. `close()` closes the socket.
+     * Answer a call that never reaches the server. `close()` closes the socket, with what it holds unread.
      *
      * @param  array<array-key, mixed>  $arguments
      */
@@ -150,6 +171,7 @@ final class LosingClient
     {
         if ($method === 'close') {
             $this->connected = false;
+            $this->unread = null;
         }
 
         if ($method === 'clearlasterror') {
@@ -167,14 +189,17 @@ final class LosingClient
 
     /**
      * Fail, once: throw the failure, or answer false for one phpredis does not throw. A lost connection closes the
-     * socket and ends the mode; an error reply leaves both, except at `exec()`, which ends the mode.
+     * socket and ends the mode; an error reply leaves both, except at `exec()`, which ends the mode; a late reply
+     * leaves the socket open.
      */
     private function fail(string $method, Throwable $failure): false
     {
         $this->failure = null;
         $this->failed = true;
 
-        if (! $this->errorReply) {
+        if ($this->late) {
+            $this->unread = self::LATE_REPLY;
+        } elseif (! $this->errorReply) {
             $this->connected = false;
         } elseif ($failure instanceof RedisException) {
             $this->lastError = $failure->getMessage();

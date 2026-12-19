@@ -78,6 +78,7 @@ final class CommandEventsTest extends TestCase
 
         $this->assertSame($failure, $this->thrownBy(fn () => $operation($connection)));
         $this->assertSame([$sent], $client->sent());
+        $this->assertNotContains('close', $client->calls);
         $this->assertSame(0, $this->rediscoveries);
         $this->assertSame([], $this->logger->warnings());
     }

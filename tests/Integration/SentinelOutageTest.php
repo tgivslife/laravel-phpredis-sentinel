@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
@@ -86,6 +87,43 @@ final class SentinelOutageTest extends IntegrationTestCase
         $this->assertCount($warnings, $this->logger->warnings(), 'the old client worked on its first attempt');
         $this->assertLessThan(0.2, $next, 'no sentinel round before the next operation');
         $this->assertSame(Servers::MASTER, $connection->client()->getPort());
+    }
+
+    /**
+     * The same, the budget run out on commands whose reply phpredis leaves on its way when it gives up waiting: once
+     * the node answers again, the next command on the old client gets its own reply, not the late one.
+     */
+    public function test_with_every_sentinel_paused_a_reply_that_comes_late_is_not_taken_for_the_next_commands(): void
+    {
+        $commands = [
+            'EVAL' => static fn (PhpRedisSentinelConnection $c): mixed => $c->eval("return 'the reply to EVAL'", 0),
+            'a raw command' => static fn (PhpRedisSentinelConnection $c): mixed => $c->executeRaw(['ECHO', 'the reply to ECHO']),
+            'a scan page' => static fn (PhpRedisSentinelConnection $c): mixed => $c->zscan('scores', null),
+        ];
+        $connections = array_map(fn (): PhpRedisSentinelConnection => $this->sentinelConnection(
+            ['read_timeout' => 0.5, 'sentinel_timeout' => 0.2, 'retry_attempts' => 0],
+        ), $commands);
+        $connections['EVAL']->set('mine', 'my own value');
+        $connections['EVAL']->zadd('scores', 1, 'member');
+
+        Servers::pause(...Servers::SENTINELS);
+        Servers::pause(Servers::MASTER);
+
+        foreach ($commands as $name => $command) {
+            try {
+                $command($connections[$name]);
+                $this->fail("Expected the budget to run out on {$name} while the node hangs.");
+            } catch (SentinelFailoverException) {
+                // Flagged stale on the way out.
+            }
+        }
+
+        Servers::unpause(Servers::MASTER);
+
+        foreach ($connections as $name => $connection) {
+            $this->assertSame('my own value', $connection->get('mine'), "after {$name}");
+            $this->assertSame(Servers::MASTER, $connection->client()->getPort());
+        }
     }
 
     /**
