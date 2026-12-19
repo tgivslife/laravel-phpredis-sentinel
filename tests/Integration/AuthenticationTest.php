@@ -68,6 +68,55 @@ final class AuthenticationTest extends IntegrationTestCase
         });
     }
 
+    /**
+     * phpredis only answers false, which Laravel drops, as if the handler had unsubscribed.
+     */
+    public function test_a_subscription_the_user_has_no_permission_for_is_raised(): void
+    {
+        $this->withAclUser([Servers::MASTER], 'app', ['on', '>app-secret', '~*', '&news', '+@all'], function (): void {
+            $connection = $this->sentinelConnection(['username' => 'app', 'password' => 'app-secret']);
+
+            foreach (['subscribe' => 'secrets', 'psubscribe' => 'secrets*'] as $method => $channel) {
+                try {
+                    $connection->{$method}($channel, static fn () => null);
+                    $this->fail("Expected {$method}() to be refused.");
+                } catch (RedisException $exception) {
+                    $this->assertStringStartsWith('NOPERM', $exception->getMessage());
+                }
+            }
+
+            $this->assertTrue($connection->set('key', 'value'));
+            $this->assertSame('value', $connection->get('key'));
+            $this->assertSame([], $this->logger->warnings());
+        });
+    }
+
+    /**
+     * Redis closes the connection of a subscriber it takes the channel from, so the subscription is retried first.
+     */
+    public function test_a_subscriber_whose_permission_is_taken_away_gets_the_refusal(): void
+    {
+        $this->withAclUser([Servers::MASTER], 'app', self::APP_USER, function (): void {
+            $child = $this->fork(function (): array {
+                $connection = $this->sentinelConnection(['username' => 'app', 'password' => 'app-secret']);
+                $raised = null;
+
+                try {
+                    $connection->subscribe('news', static fn () => null);
+                } catch (RedisException $exception) {
+                    $raised = substr($exception->getMessage(), 0, 6);
+                }
+
+                return ['raised' => $raised, 'warnings' => count($this->logger->warnings())];
+            });
+
+            Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'news') > 0, 5, 'the subscription');
+            $this->assertTrue(Servers::node(Servers::MASTER)->rawCommand('ACL', 'SETUSER', 'app', 'resetchannels'));
+
+            $this->assertSame(['raised' => 'NOPERM', 'warnings' => 1], $child->result(5));
+        });
+    }
+
     public function test_a_sentinel_password_is_sent_and_a_wrong_one_fails_discovery_at_once_naming_every_sentinel(): void
     {
         try {

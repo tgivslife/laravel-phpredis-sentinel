@@ -511,9 +511,15 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * The same goes for a callback that unsubscribes while more messages are on their way: the subscription ends with
      * replies unread, and maybe with a channel left. A PING finds them, and the client is closed.
      *
+     * A subscription Redis refuses, for want of a permission say, phpredis answers with false, which Laravel drops.
+     * Only the callback can end one, so if it never ran, the last error reply is the refusal, and is raised. Without
+     * one, nothing was sent, or the subscription was queued in a transaction opened by hand, as a PING would be.
+     *
      * @param  Closure(Closure): mixed  $subscribe  Subscribes with the handler it is given.
      * @param  Closure(): mixed  $unsubscribe  Unsubscribes the current client from the same channels.
      * @param  Closure  $callback  Takes a message and its channel.
+     *
+     * @throws RedisException When Redis refuses the subscription.
      */
     private function runSubscription(Closure $subscribe, Closure $unsubscribe, Closure $callback): void
     {
@@ -524,10 +530,15 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             }
 
             $client = $this->client;
+            $client->clearLastError();
+            /** @var bool $handled */
+            $handled = false;
             /** @var Throwable|null $failure */
             $failure = null;
 
-            $handler = function (mixed ...$message) use ($client, $callback, &$failure): void {
+            $handler = function (mixed ...$message) use ($client, $callback, &$handled, &$failure): void {
+                $handled = true;
+
                 try {
                     self::runCallback($client, static fn () => $callback(...$message));
                 } catch (Throwable $exception) {
@@ -552,7 +563,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 throw $failure;
             }
 
-            if ($client->isConnected() && ! self::answersPing($client)) {
+            if (! $handled && ($refusal = $client->getLastError()) !== null) {
+                throw new RedisException($refusal);
+            }
+
+            if ($handled && $client->isConnected() && ! self::answersPing($client)) {
                 $this->giveUpOutOfStep($client);
                 $this->clearSubscription = $unsubscribe;
             }

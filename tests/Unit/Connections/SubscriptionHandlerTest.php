@@ -24,10 +24,13 @@ use Throwable;
  * reading, so the connection ends the subscription and raises it. Either way phpredis still has the channels, and would
  * not listen on that client again, so the connection unsubscribes it first.
  *
- * And one whose handler unsubscribes while more messages wait, which phpredis leaves for later commands to read.
+ * And one whose handler unsubscribes while more messages wait, which phpredis leaves for later commands to read; and
+ * one Redis refuses, which phpredis only answers with false.
  */
 final class SubscriptionHandlerTest extends TestCase
 {
+    private const string NO_PERMISSION = 'NOPERM No permissions to access a channel';
+
     private RecordingLogger $logger;
 
     /**
@@ -330,6 +333,91 @@ final class SubscriptionHandlerTest extends TestCase
     }
 
     /**
+     * @param  Closure(PhpRedisSentinelConnection, Closure): void  $subscribe
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $unsubscribe
+     */
+    #[DataProvider('subscriptions')]
+    public function test_a_subscription_redis_refuses_is_raised_and_the_client_kept(
+        Closure $subscribe,
+        Closure $unsubscribe,
+        string $subscribed,
+        string $unsubscribed,
+    ): void {
+        $client = $this->client(refusal: self::NO_PERMISSION);
+        $connection = $this->connection($client, $this->client());
+        $handler = function (string $message) use ($connection, $unsubscribe): void {
+            $this->handled[] = $message;
+            $unsubscribe($connection);
+        };
+
+        $exception = $this->thrownBy(fn () => $subscribe($connection, $handler));
+
+        $this->assertInstanceOf(RedisException::class, $exception);
+        $this->assertSame(self::NO_PERMISSION, $exception->getMessage());
+        $this->assertSame([], $this->handled);
+
+        $subscribe($connection, $handler);
+
+        $this->assertSame(['one'], $this->handled);
+        $this->assertSame([$subscribed, $subscribed, $unsubscribed], $client->calls);
+        $this->assertSame(0, $this->rediscoveries);
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    public function test_a_lost_subscription_refused_on_the_new_client_is_raised(): void
+    {
+        $connection = $this->connection($this->client(killed: true), $this->client(refusal: self::NO_PERMISSION));
+
+        $exception = $this->thrownBy(fn () => $this->takeOneMessageOn($connection, 'news'));
+
+        $this->assertSame(self::NO_PERMISSION, $exception?->getMessage());
+        $this->assertCount(1, $this->logger->warnings());
+    }
+
+    /**
+     * phpredis sends nothing for no channels, and keeps the error of the command before.
+     */
+    public function test_an_earlier_commands_error_is_not_taken_for_a_refusal(): void
+    {
+        $connection = $this->connection($this->client(), $this->client());
+
+        $this->assertFalse($connection->command('get', ['a list']));
+        $connection->subscribe([], static fn () => null);
+
+        $this->assertNull($connection->client()->getLastError());
+    }
+
+    public function test_the_error_of_a_command_in_the_handler_is_not_taken_for_a_refusal(): void
+    {
+        $connection = $this->connection($this->client(), $this->client());
+
+        $connection->subscribe('news', function (string $message) use ($connection): void {
+            $this->handled[] = $message;
+            $connection->client()->unsubscribe(['news']);
+            $connection->command('get', ['a list']);
+        });
+
+        $this->assertSame(['one'], $this->handled);
+        $this->assertNotNull($connection->client()->getLastError());
+    }
+
+    /**
+     * The subscription is only queued, so there is nothing to end, and a PING would be queued after it.
+     */
+    public function test_a_subscription_in_a_transaction_opened_by_hand_leaves_the_transaction_open(): void
+    {
+        $client = $this->client();
+        $connection = $this->connection($client, $this->client());
+        $connection->multi();
+
+        $connection->subscribe('news', static fn () => null);
+
+        $this->assertSame(Redis::MULTI, $client->getMode());
+        $this->assertSame(['multi', 'subscribe news'], $client->calls);
+        $this->assertTrue($client->connected);
+    }
+
+    /**
      * Subscribe, and unsubscribe on the first message.
      */
     private function takeOneMessageOn(PhpRedisSentinelConnection $connection, string $channel): void
@@ -348,10 +436,11 @@ final class SubscriptionHandlerTest extends TestCase
      * @param  bool  $losesItsSocket  Whether the socket is lost at the first command, UNSUBSCRIBE included.
      * @param  bool  $killed  Whether the socket is lost while the first subscription waits for a message.
      * @param  int  $waiting  How many more messages, all for its first channel, wait behind the first one.
+     * @param  string|null  $refusal  The error reply to the first subscription, or null to accept it.
      */
-    private function client(bool $losesItsSocket = false, bool $killed = false, int $waiting = 0): object
+    private function client(bool $losesItsSocket = false, bool $killed = false, int $waiting = 0, ?string $refusal = null): object
     {
-        return new class($losesItsSocket, $killed, $waiting)
+        return new class($losesItsSocket, $killed, $waiting, $refusal)
         {
             public bool $connected = true;
 
@@ -376,7 +465,16 @@ final class SubscriptionHandlerTest extends TestCase
              */
             private array $unread = [];
 
-            public function __construct(private bool $losesItsSocket, private bool $killed, private int $waiting) {}
+            private int $mode = Redis::ATOMIC;
+
+            private ?string $lastError = null;
+
+            public function __construct(
+                private bool $losesItsSocket,
+                private bool $killed,
+                private int $waiting,
+                private ?string $refusal,
+            ) {}
 
             /**
              * @param  list<string>  $channels
@@ -418,19 +516,37 @@ final class SubscriptionHandlerTest extends TestCase
                 return $this->endSubscriptions($patterns);
             }
 
-            public function get(string $key): string
+            public function get(string $key): string|false
             {
                 $this->send("get {$key}");
+
+                if ($key === 'a list') {
+                    $this->lastError = 'WRONGTYPE Operation against a key holding the wrong kind of value';
+
+                    return false;
+                }
 
                 return $this->unread === [] ? 'value' : '*3';
             }
 
+            public function multi(): self
+            {
+                $this->send('multi');
+                $this->mode = Redis::MULTI;
+
+                return $this;
+            }
+
             /**
-             * @return string|list<string>
+             * @return string|list<string>|self
              */
-            public function ping(string $message): string|array
+            public function ping(string $message): string|array|self
             {
                 $this->connected = true;
+
+                if ($this->mode === Redis::MULTI) {
+                    return $this;
+                }
 
                 return $this->unread === [] ? $message : ['message', $this->unread[0], 'two'];
             }
@@ -439,6 +555,7 @@ final class SubscriptionHandlerTest extends TestCase
             {
                 $this->connected = false;
                 $this->unread = [];
+                $this->mode = Redis::ATOMIC;
 
                 return true;
             }
@@ -450,12 +567,19 @@ final class SubscriptionHandlerTest extends TestCase
 
             public function getLastError(): ?string
             {
-                return null;
+                return $this->lastError;
+            }
+
+            public function clearLastError(): bool
+            {
+                $this->lastError = null;
+
+                return true;
             }
 
             public function getMode(): int
             {
-                return Redis::ATOMIC;
+                return $this->mode;
             }
 
             public function getOption(int $option): float
@@ -498,8 +622,20 @@ final class SubscriptionHandlerTest extends TestCase
              */
             private function deliver(array $subscriptions, Closure $handle): bool
             {
-                if ($this->subscriptions !== []) {
+                // It has channels already, or only queues this.
+                if ($this->subscriptions !== [] || $this->mode === Redis::MULTI) {
                     return true;
+                }
+
+                if ($subscriptions === []) {
+                    return false;
+                }
+
+                if ($this->refusal !== null) {
+                    $this->lastError = $this->refusal;
+                    $this->refusal = null;
+
+                    return false;
                 }
 
                 $this->subscriptions = $subscriptions;

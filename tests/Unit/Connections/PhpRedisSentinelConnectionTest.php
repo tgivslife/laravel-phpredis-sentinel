@@ -165,6 +165,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return null;
             }
 
+            public function clearLastError(): bool
+            {
+                return true;
+            }
+
             public function close(): bool
             {
                 return true;
