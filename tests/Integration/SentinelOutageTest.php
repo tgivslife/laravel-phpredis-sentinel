@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
@@ -124,6 +125,60 @@ final class SentinelOutageTest extends IntegrationTestCase
             $this->assertSame('my own value', $connection->get('mine'), "after {$name}");
             $this->assertSame(Servers::MASTER, $connection->client()->getPort());
         }
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection, Closure): void, Closure(PhpRedisSentinelConnection): mixed}>
+     */
+    public static function subscriptions(): iterable
+    {
+        yield 'subscribe' => [
+            static fn (PhpRedisSentinelConnection $c, Closure $handler) => $c->subscribe('news', $handler),
+            static fn (PhpRedisSentinelConnection $c): mixed => $c->client()->unsubscribe(['news']),
+        ];
+        yield 'psubscribe' => [
+            static fn (PhpRedisSentinelConnection $c, Closure $handler) => $c->psubscribe('new*', $handler),
+            static fn (PhpRedisSentinelConnection $c): mixed => $c->client()->punsubscribe(['new*']),
+        ];
+    }
+
+    /**
+     * A subscriber's connection is lost, as an output buffer that overflows loses it, while its node is up: it listens
+     * again on the client it has, on which phpredis would otherwise answer the subscription at once.
+     *
+     * @param  Closure(PhpRedisSentinelConnection, Closure): void  $subscribe
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $unsubscribe
+     */
+    #[DataProvider('subscriptions')]
+    public function test_with_every_sentinel_stopped_a_subscriber_that_loses_its_connection_listens_again(Closure $subscribe, Closure $unsubscribe): void
+    {
+        $child = $this->fork(function () use ($subscribe, $unsubscribe): array {
+            $connection = $this->sentinelConnection();
+            $received = [];
+
+            $subscribe($connection, static function (string $message) use ($connection, $unsubscribe, &$received): void {
+                $received[] = $message;
+                $unsubscribe($connection);
+            });
+
+            return [
+                'received' => $received,
+                'port' => $connection->client()->getPort(),
+                'warnings' => count($this->logger->warnings()),
+            ];
+        });
+
+        $master = Servers::node(Servers::MASTER);
+        $subscribed = static fn (): bool => Servers::subscribers(Servers::MASTER, 'news') > 0 || $master->pubsub('numpat') > 0;
+
+        Servers::waitUntil($subscribed, 5, 'the subscription');
+        Servers::stop(...Servers::SENTINELS);
+        $master->rawCommand('CLIENT', 'KILL', 'TYPE', 'pubsub');
+
+        Servers::waitUntil($subscribed, 5, 'the subscription after the loss');
+        $master->publish('news', 'after the loss');
+
+        $this->assertSame(['received' => ['after the loss'], 'port' => Servers::MASTER, 'warnings' => 1], $child->result(5));
     }
 
     /**
