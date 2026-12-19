@@ -340,33 +340,27 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * {@inheritdoc}
      *
+     * An exception in the callback ends the subscription and is raised: see runSubscription().
+     *
      * @param  array<array-key, string>|string  $channels
      */
     #[\Override]
     public function subscribe($channels, Closure $callback)
     {
-        $this->retryOnFailure(
-            function () use ($channels, $callback): void {
-                $this->withoutReadTimeout(fn () => parent::subscribe($channels, $callback));
-            },
-            $this->retryPolicy->forBlockingOperations(),
-        );
+        $this->runSubscription(fn (Closure $handler) => parent::subscribe($channels, $handler), $callback);
     }
 
     /**
      * {@inheritdoc}
+     *
+     * An exception in the callback ends the subscription and is raised: see runSubscription().
      *
      * @param  array<array-key, string>|string  $channels
      */
     #[\Override]
     public function psubscribe($channels, Closure $callback)
     {
-        $this->retryOnFailure(
-            function () use ($channels, $callback): void {
-                $this->withoutReadTimeout(fn () => parent::psubscribe($channels, $callback));
-            },
-            $this->retryPolicy->forBlockingOperations(),
-        );
+        $this->runSubscription(fn (Closure $handler) => parent::psubscribe($channels, $handler), $callback);
     }
 
     /**
@@ -490,7 +484,53 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Run the callback of a pipeline or transaction, letting an error of its own through the retry loop.
+     * Run a subscription through the retry loop until it ends, and raise what its callback throws.
+     *
+     * phpredis reads on after the callback throws, runs it no more, and does not let the exception out. So the
+     * exception is kept and the client closed, which ends the subscription at once, with an error of phpredis's own.
+     * An UNSUBSCRIBE would take a message already on its way for its reply, and leave the rest to later commands.
+     *
+     * phpredis does not listen again on a client closed that way, so the next operation rebuilds it.
+     *
+     * @param  Closure(Closure): mixed  $subscribe  Subscribes with the handler it is given.
+     * @param  Closure  $callback  Takes a message and its channel.
+     */
+    private function runSubscription(Closure $subscribe, Closure $callback): void
+    {
+        $this->retryOnFailure(function () use ($subscribe, $callback): void {
+            $client = $this->client;
+            /** @var Throwable|null $failure */
+            $failure = null;
+
+            $handler = function (mixed ...$message) use ($client, $callback, &$failure): void {
+                try {
+                    self::runCallback($client, static fn () => $callback(...$message));
+                } catch (Throwable $exception) {
+                    $failure = $exception;
+                    self::bestEffort(fn () => $client->close());
+
+                    // Not one the callback's own commands have replaced.
+                    if ($client === $this->client) {
+                        $this->clientIsStale = true;
+                    }
+                }
+            };
+
+            try {
+                $this->withoutReadTimeout(fn () => $subscribe($handler));
+            } catch (Throwable $exception) {
+                throw $failure ?? $exception;
+            }
+
+            // The callback unsubscribed before it threw.
+            if ($failure !== null) {
+                throw $failure;
+            }
+        }, $this->retryPolicy->forBlockingOperations());
+    }
+
+    /**
+     * Run the callback of a pipeline, transaction or subscription, letting an error of its own through the retry loop.
      *
      * The loop goes by the message, and an application's error can read like a failover: a missing array key named
      * `socket`, or another server that refuses a connection.
