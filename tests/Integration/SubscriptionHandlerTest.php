@@ -129,6 +129,136 @@ final class SubscriptionHandlerTest extends IntegrationTestCase
     }
 
     /**
+     * @return iterable<string, array{string, string, list<string>}>
+     */
+    public static function leaves(): iterable
+    {
+        yield 'channels' => ['subscribe', 'unsubscribe', ['news', 'weather']];
+        yield 'patterns' => ['psubscribe', 'punsubscribe', ['new*', 'wea*']];
+    }
+
+    /**
+     * Two messages arrive at once, and the handler leaves both channels on the first. phpredis's own unsubscribe()
+     * would take the second for one of the replies, and wait for good.
+     *
+     * @param  list<string>  $channels
+     */
+    #[DataProvider('leaves')]
+    public function test_a_handler_that_leaves_every_channel_ends_the_subscription_with_a_message_waiting(string $subscribe, string $unsubscribe, array $channels): void
+    {
+        $master = Servers::node(Servers::MASTER);
+        $master->set('key', 'its own value');
+
+        $child = $this->fork(function (Closure $progress) use ($subscribe, $unsubscribe, $channels): array {
+            $connection = $this->sentinelConnection();
+            $handled = [];
+
+            $connection->{$subscribe}($channels, static function (string $message) use ($connection, $unsubscribe, $channels, &$handled): void {
+                $handled[] = $message;
+                $connection->{$unsubscribe}($channels);
+            });
+
+            $progress('ended');
+            $value = $connection->get('key');
+
+            $connection->subscribe('more', static function (string $message) use ($connection, &$handled): void {
+                $handled[] = $message;
+                $connection->unsubscribe(['more']);
+            });
+
+            return ['handled' => $handled, 'value' => $value, 'warnings' => $this->logger->warnings()];
+        });
+
+        $this->publishAtOnce(['one', 'two']);
+        $child->waitFor('ended', 5);
+
+        Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'more') > 0, 5, 'the second subscription');
+        $master->publish('more', 'three');
+
+        $this->assertSame([
+            'handled' => ['one', 'three'],
+            'value' => 'its own value',
+            'warnings' => [],
+        ], $child->result(5));
+    }
+
+    /**
+     * The handler leaves the news on the first message. phpredis's own unsubscribe() would take the second, for the
+     * other channel, for the reply. With phpredis's prefix, which is in the channel's name a handler gets, and not in
+     * the one it leaves.
+     */
+    public function test_a_handler_that_leaves_one_channel_still_gets_the_others_messages(): void
+    {
+        $master = Servers::node(Servers::MASTER);
+
+        $child = $this->fork(function (): array {
+            $connection = $this->sentinelConnection(options: ['prefix' => 'app:']);
+            $handled = [];
+
+            $connection->subscribe(['news', 'weather'], static function (string $message, string $channel) use ($connection, &$handled): void {
+                $handled[] = "{$message} on {$channel}";
+
+                match ($message) {
+                    'one' => $connection->unsubscribe(['news']),
+                    'four' => $connection->unsubscribe(['weather']),
+                    default => null,
+                };
+            });
+
+            return ['handled' => $handled, 'warnings' => $this->logger->warnings()];
+        });
+
+        Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'app:weather') > 0, 5, 'the subscription');
+        $master->multi();
+        $master->publish('app:news', 'one');
+        $master->publish('app:weather', 'two');
+        $master->publish('app:news', 'three');
+        $master->publish('app:weather', 'four');
+        $master->publish('app:weather', 'five');
+        $master->exec();
+
+        $this->assertSame([
+            'handled' => ['one on app:news', 'two on app:weather', 'four on app:weather'],
+            'warnings' => [],
+        ], $child->result(5));
+    }
+
+    /**
+     * The handler's next command gets its own reply, not a message, and so does its next subscription.
+     */
+    public function test_a_handler_can_run_a_command_and_leave_its_channel_for_another_with_messages_waiting(): void
+    {
+        $master = Servers::node(Servers::MASTER);
+        $master->set('key', 'its own value');
+
+        $child = $this->fork(function (Closure $progress): array {
+            $connection = $this->sentinelConnection();
+            $handled = [];
+
+            $connection->subscribe('news', static function (string $message) use ($connection, $progress, &$handled): void {
+                $handled[] = $message;
+                $connection->unsubscribe(['news']);
+                $progress('read '.json_encode($connection->get('key')));
+
+                $connection->subscribe('more', static function (string $message) use ($connection, &$handled): void {
+                    $handled[] = $message;
+                    $connection->unsubscribe(['more']);
+                });
+            });
+
+            return ['handled' => $handled, 'warnings' => $this->logger->warnings()];
+        });
+
+        $this->publishAtOnce(['one', 'two', 'three']);
+        $child->waitFor('read "its own value"', 5);
+
+        Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'more') > 0, 5, 'the second subscription');
+        $master->publish('more', 'four');
+
+        $this->assertSame(['handled' => ['one', 'four'], 'warnings' => []], $child->result(5));
+    }
+
+    /**
      * Once the child has subscribed, publish the messages in one transaction, so that Redis has sent them all before it
      * sees anything the handler of the first one does.
      *

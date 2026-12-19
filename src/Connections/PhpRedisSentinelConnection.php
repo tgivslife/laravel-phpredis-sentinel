@@ -83,10 +83,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     private $handedOut = null;
 
     /**
-     * Unsubscribes the client from what a subscription may have left on it, or null when nothing is left: see
-     * runSubscription().
+     * The subscription that is running, for its callback to leave: see unsubscribe().
      */
-    private ?Closure $clearSubscription = null;
+    private ?Subscription $subscription = null;
+
+    /**
+     * The subscription whose channels phpredis may still have on the client, or null for none: see runSubscription().
+     */
+    private ?Subscription $unfinished = null;
 
     /**
      * While withoutSerializationOrCompression() runs, the phpredis options it turned off, keyed by option, with the
@@ -346,35 +350,52 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * {@inheritdoc}
      *
-     * An exception in the callback ends the subscription and is raised: see runSubscription().
+     * The callback ends it with unsubscribe(). An exception in the callback ends it too, and is raised: see
+     * runSubscription().
      *
      * @param  array<array-key, string>|string  $channels
      */
     #[\Override]
     public function subscribe($channels, Closure $callback)
     {
-        $this->runSubscription(
-            fn (Closure $handler) => parent::subscribe($channels, $handler),
-            fn () => $this->client->unsubscribe((array) $channels),
-            $callback,
-        );
+        $this->runSubscription(new Subscription($this->client, (array) $channels), $callback);
     }
 
     /**
      * {@inheritdoc}
      *
-     * An exception in the callback ends the subscription and is raised: see runSubscription().
+     * The callback ends it with punsubscribe(). An exception in the callback ends it too, and is raised: see
+     * runSubscription().
      *
      * @param  array<array-key, string>|string  $channels
      */
     #[\Override]
     public function psubscribe($channels, Closure $callback)
     {
-        $this->runSubscription(
-            fn (Closure $handler) => parent::psubscribe($channels, $handler),
-            fn () => $this->client->punsubscribe((array) $channels),
-            $callback,
-        );
+        $this->runSubscription(new Subscription($this->client, (array) $channels, patterns: true), $callback);
+    }
+
+    /**
+     * Unsubscribe from a set of given channels, in the callback of subscribe(), which ends once none is left.
+     *
+     * Safe while more messages are on their way, and before other commands in the callback, as phpredis's own, called
+     * on client(), is not: see leaveSubscription().
+     *
+     * @param  array<array-key, string>|string  $channels
+     */
+    public function unsubscribe($channels): void
+    {
+        $this->leaveSubscription((array) $channels, patterns: false);
+    }
+
+    /**
+     * Unsubscribe from a set of given patterns, in the callback of psubscribe(), as unsubscribe() does from channels.
+     *
+     * @param  array<array-key, string>|string  $channels
+     */
+    public function punsubscribe($channels): void
+    {
+        $this->leaveSubscription((array) $channels, patterns: true);
     }
 
     /**
@@ -508,26 +529,29 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * and returns at once, as if it had ended. So a client that is still in use, no sentinel having answered say, is
      * first unsubscribed from them.
      *
-     * The same goes for a callback that unsubscribes while more messages are on their way: the subscription ends with
-     * replies unread, and maybe with a channel left. A PING finds them, and the client is closed.
+     * The same goes for a callback that unsubscribes phpredis itself, on client(), while more messages are on their
+     * way: the subscription ends with replies unread, and maybe with a channel left. A PING finds them, and the client
+     * is closed.
+     *
+     * A callback that leaves every channel with unsubscribe() ends the subscription as an exception does, with nothing
+     * to raise. The client is closed once more after it, as a command of its own has reconnected it, and phpredis
+     * would read on there for good. Nothing is retried from then on, as there is no channel to subscribe to again.
      *
      * A subscription Redis refuses, for want of a permission say, phpredis answers with false, which Laravel drops.
      * Only the callback can end one, so if it never ran, the last error reply is the refusal, and is raised. Without
      * one, nothing was sent, or the subscription was queued in a transaction opened by hand, as a PING would be.
      *
-     * @param  Closure(Closure): mixed  $subscribe  Subscribes with the handler it is given.
-     * @param  Closure(): mixed  $unsubscribe  Unsubscribes the current client from the same channels.
      * @param  Closure  $callback  Takes a message and its channel.
      *
      * @throws RedisException When Redis refuses the subscription.
      */
-    private function runSubscription(Closure $subscribe, Closure $unsubscribe, Closure $callback): void
+    private function runSubscription(Subscription $subscription, Closure $callback): void
     {
-        $this->retryOnFailure(function () use ($subscribe, $unsubscribe, $callback): void {
-            if ($this->clearSubscription !== null) {
-                ($this->clearSubscription)();
-                $this->clearSubscription = null;
-            }
+        $outer = $this->subscription;
+
+        $this->retryOnFailure(function () use ($subscription, $callback, $outer): void {
+            $this->unfinished?->clear();
+            $this->unfinished = null;
 
             $client = $this->client;
             $client->clearLastError();
@@ -536,26 +560,36 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             /** @var Throwable|null $failure */
             $failure = null;
 
-            $handler = function (mixed ...$message) use ($client, $callback, &$handled, &$failure): void {
+            $handler = function (mixed $message, string $channel) use ($subscription, $client, $callback, &$handled, &$failure): void {
                 $handled = true;
 
                 try {
-                    self::runCallback($client, static fn () => $callback(...$message));
+                    $callback($message, $channel);
                 } catch (Throwable $exception) {
-                    $failure = $exception;
+                    $failure = ! $subscription->ended() && self::failedOn($client, $exception)
+                        ? $exception
+                        : new UnretriedFailure($exception);
+                }
+
+                if ($failure !== null || $subscription->ended()) {
                     $this->giveUpOutOfStep($client);
                 }
             };
 
+            $this->subscription = $subscription;
+
             try {
-                $this->withoutReadTimeout(fn () => $subscribe($handler));
+                $this->withoutReadTimeout(fn () => $subscription->run($client, $handler));
             } catch (Throwable $exception) {
-                // Not on a client the callback's own commands have put in its place.
-                if ($client === $this->client) {
-                    $this->clearSubscription = $unsubscribe;
+                $this->leaveUnfinished($subscription);
+
+                if ($failure === null && $subscription->ended()) {
+                    return;
                 }
 
                 throw $failure ?? $exception;
+            } finally {
+                $this->subscription = $outer;
             }
 
             // The callback unsubscribed before it threw.
@@ -569,13 +603,56 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
 
             if ($handled && $client->isConnected() && ! self::answersPing($client)) {
                 $this->giveUpOutOfStep($client);
-                $this->clearSubscription = $unsubscribe;
+                $this->leaveUnfinished($subscription);
             }
         }, $this->retryPolicy->forBlockingOperations());
     }
 
     /**
-     * Run the callback of a pipeline, transaction or subscription, letting an error of its own through the retry loop.
+     * Leave channels or patterns of the running subscription, and end it once none is left.
+     *
+     * phpredis takes whatever comes next for the reply to UNSUBSCRIBE, so with messages on their way it may go on
+     * waiting for a channel the server has ended, or leave replies for the next command. So the server is sent nothing:
+     * the messages of a channel that was left are dropped, and after the last one the client is closed. A command of
+     * the callback's own then runs on a new socket, or on a new client if the connection names them.
+     *
+     * With no subscription running, or only one started on client(), phpredis is left to it.
+     *
+     * @param  array<array-key, string>  $channels
+     */
+    private function leaveSubscription(array $channels, bool $patterns): void
+    {
+        $subscription = $this->subscription;
+
+        if ($subscription === null) {
+            $this->command($patterns ? 'punsubscribe' : 'unsubscribe', [$channels]);
+
+            return;
+        }
+
+        $subscription->leave($channels, $patterns);
+
+        if ($subscription->ended()) {
+            $this->giveUpOutOfStep($subscription->client);
+            $this->leaveUnfinished($subscription);
+        }
+    }
+
+    /**
+     * Note that phpredis may still have the subscription's channels, for the next one to clear: see runSubscription().
+     *
+     * Not on a client the callback's own commands have put in its place, nor over a subscription the callback has
+     * started since.
+     */
+    private function leaveUnfinished(Subscription $subscription): void
+    {
+        if ($subscription->client === $this->client) {
+            $this->unfinished ??= $subscription;
+        }
+    }
+
+    /**
+     * Run the callback of a pipeline or transaction, letting an error of its own through the retry loop.
      *
      * The loop goes by the message, and an application's error can read like a failover: a missing array key named
      * `socket`, or another server that refuses a connection.
@@ -916,7 +993,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $this->client = $client;
         $this->clientIsStale = false;
         $this->watching = false;
-        $this->clearSubscription = null;
+        $this->unfinished = null;
 
         if ($this->unpackedOptions !== null) {
             $this->unpack();
