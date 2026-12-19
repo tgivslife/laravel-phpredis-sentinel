@@ -23,6 +23,8 @@ use Throwable;
  * A subscription whose handler throws, or whose socket is lost. phpredis would keep the exception to itself and go on
  * reading, so the connection ends the subscription and raises it. Either way phpredis still has the channels, and would
  * not listen on that client again, so the connection unsubscribes it first.
+ *
+ * And one whose handler unsubscribes while more messages wait, which phpredis leaves for later commands to read.
  */
 final class SubscriptionHandlerTest extends TestCase
 {
@@ -241,6 +243,93 @@ final class SubscriptionHandlerTest extends TestCase
     }
 
     /**
+     * The handler unsubscribes while more messages wait, and phpredis takes the first of them for the reply.
+     *
+     * @param  Closure(PhpRedisSentinelConnection, Closure): void  $subscribe
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $unsubscribe
+     */
+    #[DataProvider('subscriptions')]
+    public function test_a_command_after_a_subscription_does_not_read_the_messages_it_left(
+        Closure $subscribe,
+        Closure $unsubscribe,
+        string $subscribed,
+        string $unsubscribed,
+    ): void {
+        $client = $this->client(waiting: 2);
+        $connection = $this->connection($client, $this->client());
+
+        $subscribe($connection, function (string $message) use ($connection, $unsubscribe): void {
+            $this->handled[] = $message;
+            $unsubscribe($connection);
+        });
+
+        $this->assertSame('value', $connection->get('k'));
+        $this->assertSame(['one'], $this->handled);
+        $this->assertSame([$subscribed, $unsubscribed, 'get k'], $client->calls);
+        $this->assertSame(0, $this->rediscoveries);
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * The three messages are all news, so phpredis still has the other channel when the subscription ends.
+     */
+    public function test_after_messages_left_by_several_channels_the_connection_subscribes_again(): void
+    {
+        $client = $this->client(waiting: 3);
+        $connection = $this->connection($client, $this->client());
+
+        $connection->subscribe(['news', 'weather'], function (string $message) use ($connection): void {
+            $this->handled[] = $message;
+            $connection->client()->unsubscribe(['news', 'weather']);
+        });
+        $this->takeOneMessageOn($connection, 'more');
+
+        $this->assertSame(['one', 'one'], $this->handled);
+        $this->assertSame([
+            'subscribe news weather', 'unsubscribe news weather',
+            'unsubscribe news weather',
+            'subscribe more', 'unsubscribe more',
+        ], $client->calls);
+    }
+
+    /**
+     * Only a close loses the name.
+     */
+    public function test_a_connection_that_names_its_clients_goes_on_with_a_new_one_only_after_messages_were_left(): void
+    {
+        $client = $this->client();
+        $connection = $this->connection($client, $this->client(), named: true);
+        $this->takeOneMessageOn($connection, 'news');
+        $connection->get('k');
+
+        $this->assertTrue($client->connected);
+        $this->assertSame($client, $connection->client());
+
+        $connection = $this->connection($this->client(waiting: 2), $replacement = $this->client(), named: true);
+        $this->takeOneMessageOn($connection, 'news');
+        $connection->get('k');
+
+        $this->assertSame($replacement, $connection->client());
+        $this->assertSame(1, $this->rediscoveries);
+    }
+
+    /**
+     * Nothing is left on a socket that is gone, and to ask would reconnect it, to a node that may be down.
+     */
+    public function test_a_client_closed_after_unsubscribing_is_not_reconnected(): void
+    {
+        $client = $this->client();
+        $connection = $this->connection($client, $this->client());
+
+        $connection->subscribe('news', static function () use ($connection): void {
+            $connection->client()->unsubscribe(['news']);
+            $connection->client()->close();
+        });
+
+        $this->assertFalse($client->connected);
+    }
+
+    /**
      * Subscribe, and unsubscribe on the first message.
      */
     private function takeOneMessageOn(PhpRedisSentinelConnection $connection, string $channel): void
@@ -254,39 +343,49 @@ final class SubscriptionHandlerTest extends TestCase
     /**
      * A client that delivers two messages, "one" and "two", as phpredis does: it keeps an exception of the handler to
      * itself, its subscription ends with UNSUBSCRIBE or the socket, and after the socket it still has the channel, and
-     * answers a new subscription at once, without listening.
+     * answers a new subscription at once, without listening. UNSUBSCRIBE takes whatever comes next for its replies.
      *
      * @param  bool  $losesItsSocket  Whether the socket is lost at the first command, UNSUBSCRIBE included.
      * @param  bool  $killed  Whether the socket is lost while the first subscription waits for a message.
+     * @param  int  $waiting  How many more messages, all for its first channel, wait behind the first one.
      */
-    private function client(bool $losesItsSocket = false, bool $killed = false): object
+    private function client(bool $losesItsSocket = false, bool $killed = false, int $waiting = 0): object
     {
-        return new class($losesItsSocket, $killed)
+        return new class($losesItsSocket, $killed, $waiting)
         {
             public bool $connected = true;
 
             /**
-             * Each command, in order, with its first argument.
+             * Each command but PING, in order, with its arguments.
              *
              * @var list<string>
              */
             public array $calls = [];
 
             /**
-             * The channel or pattern subscribed to, kept after the socket is lost.
+             * The channels or patterns subscribed to, kept after the socket is lost.
+             *
+             * @var list<string>
              */
-            private ?string $subscription = null;
+            private array $subscriptions = [];
 
-            public function __construct(private bool $losesItsSocket, private bool $killed) {}
+            /**
+             * What waits on the socket, a message or a reply to UNSUBSCRIBE, by the channel it is for.
+             *
+             * @var list<string>
+             */
+            private array $unread = [];
+
+            public function __construct(private bool $losesItsSocket, private bool $killed, private int $waiting) {}
 
             /**
              * @param  list<string>  $channels
              */
             public function subscribe(array $channels, Closure $handler): bool
             {
-                $this->calls[] = "subscribe {$channels[0]}";
+                $this->calls[] = 'subscribe '.implode(' ', $channels);
 
-                return $this->deliver($channels[0], fn (string $message) => $handler($this, $channels[0], $message));
+                return $this->deliver($channels, fn (string $message) => $handler($this, $channels[0], $message));
             }
 
             /**
@@ -294,9 +393,9 @@ final class SubscriptionHandlerTest extends TestCase
              */
             public function psubscribe(array $patterns, Closure $handler): bool
             {
-                $this->calls[] = "psubscribe {$patterns[0]}";
+                $this->calls[] = 'psubscribe '.implode(' ', $patterns);
 
-                return $this->deliver($patterns[0], fn (string $message) => $handler($this, $patterns[0], 'news', $message));
+                return $this->deliver($patterns, fn (string $message) => $handler($this, $patterns[0], 'news', $message));
             }
 
             /**
@@ -304,10 +403,9 @@ final class SubscriptionHandlerTest extends TestCase
              */
             public function unsubscribe(array $channels): bool
             {
-                $this->send("unsubscribe {$channels[0]}");
-                $this->subscription = $this->subscription === $channels[0] ? null : $this->subscription;
+                $this->send('unsubscribe '.implode(' ', $channels));
 
-                return true;
+                return $this->endSubscriptions($channels);
             }
 
             /**
@@ -315,22 +413,32 @@ final class SubscriptionHandlerTest extends TestCase
              */
             public function punsubscribe(array $patterns): bool
             {
-                $this->send("punsubscribe {$patterns[0]}");
-                $this->subscription = $this->subscription === $patterns[0] ? null : $this->subscription;
+                $this->send('punsubscribe '.implode(' ', $patterns));
 
-                return true;
+                return $this->endSubscriptions($patterns);
             }
 
             public function get(string $key): string
             {
                 $this->send("get {$key}");
 
-                return 'value';
+                return $this->unread === [] ? 'value' : '*3';
+            }
+
+            /**
+             * @return string|list<string>
+             */
+            public function ping(string $message): string|array
+            {
+                $this->connected = true;
+
+                return $this->unread === [] ? $message : ['message', $this->unread[0], 'two'];
             }
 
             public function close(): bool
             {
                 $this->connected = false;
+                $this->unread = [];
 
                 return true;
             }
@@ -371,16 +479,36 @@ final class SubscriptionHandlerTest extends TestCase
                 $this->failIfDisconnected('read error on connection to 10.0.0.1:6379');
             }
 
-            private function deliver(string $subscription, Closure $handle): bool
+            /**
+             * Reads one reply per channel, and ends the subscription each is for, a message's too.
+             *
+             * @param  list<string>  $channels
+             */
+            private function endSubscriptions(array $channels): bool
             {
-                if ($this->subscription !== null) {
+                array_push($this->unread, ...$channels);
+                $read = array_splice($this->unread, 0, count($channels));
+                $this->subscriptions = array_values(array_diff($this->subscriptions, $read));
+
+                return true;
+            }
+
+            /**
+             * @param  list<string>  $subscriptions
+             */
+            private function deliver(array $subscriptions, Closure $handle): bool
+            {
+                if ($this->subscriptions !== []) {
                     return true;
                 }
 
-                $this->subscription = $subscription;
+                $this->subscriptions = $subscriptions;
                 $this->connected = ! $this->killed;
                 $this->killed = false;
                 $this->failIfDisconnected('read error on connection to 10.0.0.1:6379');
+
+                $this->unread = array_fill(0, $this->waiting, $subscriptions[0]);
+                $this->waiting = 0;
 
                 foreach (['one', 'two'] as $message) {
                     try {
@@ -389,11 +517,16 @@ final class SubscriptionHandlerTest extends TestCase
                         throw new RuntimeException('The handler let an exception out, which phpredis would not.');
                     }
 
-                    if ($this->subscription === null) {
+                    if ($this->subscriptions === []) {
                         return true;
                     }
 
                     $this->failIfDisconnected('Connection closed');
+
+                    // The next message is for a channel it no longer has.
+                    if (! in_array($subscriptions[0], $this->subscriptions, true)) {
+                        return false;
+                    }
                 }
 
                 throw new RuntimeException('Still subscribed after the last message.');

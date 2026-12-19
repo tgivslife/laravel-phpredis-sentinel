@@ -170,7 +170,7 @@ final class LosingClient
         $reply = match ($method) {
             'pipeline', 'multi' => $this->open($method),
             'exec', 'discard' => $this->end($method),
-            default => $this->mode === Redis::ATOMIC ? $this->answer($method) : $this,
+            default => $this->mode === Redis::ATOMIC ? $this->answer($method, $arguments) : $this,
         };
 
         if ($this->unread !== null) {
@@ -270,9 +270,13 @@ final class LosingClient
         return $method === 'exec' ? $this->replies : true;
     }
 
-    private function answer(string $method): mixed
+    /**
+     * @param  array<array-key, mixed>  $arguments
+     */
+    private function answer(string $method, array $arguments): mixed
     {
         return match ($method) {
+            'ping' => $arguments[0] ?? true,
             'blpop', 'brpop', 'scan', 'zscan', 'hscan', 'sscan', 'mget', 'hmget' => [],
             default => true,
         };

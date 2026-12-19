@@ -83,7 +83,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     private $handedOut = null;
 
     /**
-     * Unsubscribes the client from what a subscription that failed left on it, or null when nothing is left: see
+     * Unsubscribes the client from what a subscription may have left on it, or null when nothing is left: see
      * runSubscription().
      */
     private ?Closure $clearSubscription = null;
@@ -508,6 +508,9 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * and returns at once, as if it had ended. So a client that is still in use, no sentinel having answered say, is
      * first unsubscribed from them.
      *
+     * The same goes for a callback that unsubscribes while more messages are on their way: the subscription ends with
+     * replies unread, and maybe with a channel left. A PING finds them, and the client is closed.
+     *
      * @param  Closure(Closure): mixed  $subscribe  Subscribes with the handler it is given.
      * @param  Closure(): mixed  $unsubscribe  Unsubscribes the current client from the same channels.
      * @param  Closure  $callback  Takes a message and its channel.
@@ -547,6 +550,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             // The callback unsubscribed before it threw.
             if ($failure !== null) {
                 throw $failure;
+            }
+
+            if ($client->isConnected() && ! self::answersPing($client)) {
+                $this->giveUpOutOfStep($client);
+                $this->clearSubscription = $unsubscribe;
             }
         }, $this->retryPolicy->forBlockingOperations());
     }
@@ -982,14 +990,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Whether the client gets an answer to a PING.
+     * Whether the client gets the answer to a PING, its own text, and not one still unread from before.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */
     private static function answersPing($client): bool
     {
         try {
-            return $client->ping() !== false;
+            return $client->ping('in step') === 'in step';
         } catch (Throwable) {
             return false;
         }

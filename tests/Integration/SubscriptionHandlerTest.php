@@ -12,6 +12,7 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
  * A subscription whose handler throws: phpredis itself would go on reading for good, with the exception kept inside.
+ * And one whose handler unsubscribes while more messages wait: phpredis itself would leave them to the next command.
  */
 final class SubscriptionHandlerTest extends IntegrationTestCase
 {
@@ -62,15 +63,7 @@ final class SubscriptionHandlerTest extends IntegrationTestCase
             return ['handled' => $handled, 'raised' => $raised, 'value' => $value, 'warnings' => $this->logger->warnings()];
         });
 
-        // By name: the sentinels hold subscriptions of their own on the master, though none to a pattern.
-        Servers::waitUntil(
-            static fn (): bool => Servers::subscribers(Servers::MASTER, 'news') > 0 || $master->pubsub('numpat') > 0,
-            5,
-            'the subscription',
-        );
-        $master->multi();
-        array_map(static fn (string $message) => $master->publish('news', $message), ['one', 'two', 'three']);
-        $master->exec();
+        $this->publishAtOnce(['one', 'two', 'three']);
         $child->waitFor('handling one', 5);
 
         Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'more') > 0, 5, 'the second subscription');
@@ -82,5 +75,78 @@ final class SubscriptionHandlerTest extends IntegrationTestCase
             'value' => 'its own value',
             'warnings' => [],
         ], $child->result(5));
+    }
+
+    /**
+     * @return iterable<string, array{string, string, list<string>}>
+     */
+    public static function unsubscribes(): iterable
+    {
+        yield 'a channel' => ['subscribe', 'unsubscribe', ['news']];
+        yield 'a pattern' => ['psubscribe', 'punsubscribe', ['new*']];
+        yield 'several channels' => ['subscribe', 'unsubscribe', ['news', 'weather']];
+    }
+
+    /**
+     * Five messages arrive at once, and the handler unsubscribes on the first. phpredis takes the next for the reply,
+     * or for both replies, which leaves it one channel, and the rest are unread when the subscription ends. The next
+     * command gets its own reply, and the connection can subscribe again.
+     *
+     * @param  list<string>  $channels
+     */
+    #[DataProvider('unsubscribes')]
+    public function test_messages_left_by_an_unsubscribe_are_not_read_by_the_next_command(string $subscribe, string $unsubscribe, array $channels): void
+    {
+        $master = Servers::node(Servers::MASTER);
+        $master->set('key', 'its own value');
+
+        $child = $this->fork(function (Closure $progress) use ($subscribe, $unsubscribe, $channels): array {
+            $connection = $this->sentinelConnection();
+            $handled = [];
+
+            $connection->{$subscribe}($channels, static function (string $message) use ($connection, $unsubscribe, $channels, &$handled): void {
+                $handled[] = $message;
+                $connection->client()->{$unsubscribe}($channels);
+            });
+
+            $progress('read '.json_encode($connection->get('key')));
+
+            $connection->subscribe('more', static function (string $message) use ($connection, &$handled): void {
+                $handled[] = $message;
+                $connection->client()->unsubscribe(['more']);
+            });
+
+            return ['handled' => $handled, 'warnings' => $this->logger->warnings()];
+        });
+
+        $this->publishAtOnce(['one', 'two', 'three', 'four', 'five']);
+        $child->waitFor('read "its own value"', 5);
+
+        Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'more') > 0, 5, 'the second subscription');
+        $master->publish('more', 'six');
+
+        $this->assertSame(['handled' => ['one', 'six'], 'warnings' => []], $child->result(5));
+    }
+
+    /**
+     * Once the child has subscribed, publish the messages in one transaction, so that Redis has sent them all before it
+     * sees anything the handler of the first one does.
+     *
+     * @param  list<string>  $messages
+     */
+    private function publishAtOnce(array $messages): void
+    {
+        $master = Servers::node(Servers::MASTER);
+
+        // By name: the sentinels hold subscriptions of their own on the master, though none to a pattern.
+        Servers::waitUntil(
+            static fn (): bool => Servers::subscribers(Servers::MASTER, 'news') > 0 || $master->pubsub('numpat') > 0,
+            5,
+            'the subscription',
+        );
+
+        $master->multi();
+        array_map(static fn (string $message) => $master->publish('news', $message), $messages);
+        $master->exec();
     }
 }
