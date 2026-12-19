@@ -54,7 +54,7 @@ final class LaravelFingerprintTest extends TestCase
     /**
      * The laravel/framework release the fingerprints were reviewed against.
      */
-    private const string REVIEWED_LARAVEL = '13.47.0';
+    private const string REVIEWED_LARAVEL = '13.48.0';
 
     /**
      * The RedisManager methods the provider relies on.
