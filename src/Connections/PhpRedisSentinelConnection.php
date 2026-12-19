@@ -466,7 +466,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             self::runCallback($opened, $callback);
 
             $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
+            $start = microtime(true);
             $result = $opened->exec();
+
+            if ($result === false && $sends) {
+                self::raiseIfCutOff($opened, 'exec', microtime(true) - $start);
+            }
         } catch (Throwable $exception) {
             if ($opened->getMode() !== Redis::ATOMIC) {
                 self::discardOrClose($opened);
@@ -550,6 +555,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
 
         try {
             $result = $this->client->{$method}(...$parameters);
+
+            if ($result === false) {
+                self::raiseIfCutOff($this->client, $method, microtime(true) - $start);
+            }
         } catch (Throwable $exception) {
             // Before the event, whose listeners may run a command on this client.
             $this->giveUpIfUnanswered($this->client, $exception);
@@ -875,12 +884,62 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
+     * Raise a send cut off midway that phpredis only answered with false, as a lost connection.
+     *
+     * Over TLS, PHP reports nothing when the server stops reading and the read timeout passes. The socket stays open,
+     * and the next command, if it is as long or longer, would end up in this one's value.
+     *
+     * Such a send lasts the read timeout at least, on the clock microtime() reads. A reply that is false rarely does,
+     * and a PING tells the two apart: after a cut-off send, OpenSSL refuses it at once. Inside a transaction it would
+     * be queued with the rest, and is not needed: a command that was queued never answers false.
+     *
+     * A command sent on phpredis directly, in a transaction() callback say, is not seen. The next one fails, and the
+     * transaction is replayed, unless the server reads on before it and it is as long or longer. It then ends up in
+     * the first one's value, and its own end reaches the server as separate commands, which spoil the transaction: it
+     * is replayed, or answers false with nothing stored. Only an end of blank lines, which Redis skips, lets it run.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     * @param  float  $seconds  How long the call took.
+     *
+     * @throws RedisException When the send was cut off.
+     */
+    private static function raiseIfCutOff($client, string $method, float $seconds): void
+    {
+        $readTimeout = ReadTimeout::effective($client->getOption(Redis::OPT_READ_TIMEOUT));
+
+        if ($readTimeout < 0 || $seconds < $readTimeout) {
+            return;
+        }
+
+        if ($client->getMode() === Redis::ATOMIC && self::answersPing($client)) {
+            return;
+        }
+
+        throw new RedisException("Redis::{$method}(): connection lost, the server stopped reading before the whole command was sent");
+    }
+
+    /**
+     * Whether the client gets an answer to a PING.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     */
+    private static function answersPing($client): bool
+    {
+        try {
+            return $client->ping() !== false;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
      * Give up on a client that failed before it had sent the whole command, or read the whole reply, with its socket
      * still up: the server would take the next command for the rest of the one before it, and store it in its value,
      * or the next command would read what is still to come as its own reply.
      *
-     * A send that fails is a notice, which an error handler like Laravel's raises as an ErrorException. So are
-     * phpredis's warnings about a call's arguments, which send nothing and are not failover-class.
+     * A send that fails is a notice, which an error handler like Laravel's raises as an ErrorException, or over TLS
+     * maybe nothing: see raiseIfCutOff(). phpredis's warnings about a call's arguments are raised the same way, but
+     * send nothing and are not failover-class.
      *
      * phpredis leaves the socket open when a value stops halfway, and for some commands, EVAL, raw ones and the scans
      * among them, when no reply comes in time at all. An error reply is a whole one, and its text is phpredis's last

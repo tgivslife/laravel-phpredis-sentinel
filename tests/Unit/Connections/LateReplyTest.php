@@ -38,6 +38,11 @@ final class LateReplyTest extends TestCase
      */
     private const string CUT_ARRAY = "protocol error, couldn't parse MULTI-BULK response\n";
 
+    /**
+     * PHP's notice for a send the server stopped reading halfway.
+     */
+    private const string CUT_OFF_SEND = 'Redis::set(): Send of 30920632 bytes failed with errno=11 Resource temporarily unavailable';
+
     private RecordingLogger $logger;
 
     /**
@@ -82,15 +87,23 @@ final class LateReplyTest extends TestCase
     }
 
     /**
+     * @return iterable<string, array{bool}>
+     */
+    public static function cutOffSends(): iterable
+    {
+        // whether PHP reports it, which over TLS it does not: phpredis then answers false
+        yield 'plain' => [true];
+        yield 'over TLS' => [false];
+    }
+
+    /**
      * The other way round, a command cut off halfway by a server that stopped reading: on the same socket, the server
      * would take the retry for the rest of the value.
      */
-    public function test_a_command_sent_halfway_is_retried_on_a_new_socket(): void
+    #[DataProvider('cutOffSends')]
+    public function test_a_command_sent_halfway_is_retried_on_a_new_socket(bool $reported): void
     {
-        $client = new LosingClient(
-            new ErrorException('Redis::set(): Send of 30920632 bytes failed with errno=11 Resource temporarily unavailable'),
-            errorReply: true,
-        );
+        $client = $this->cutOffClient(reported: $reported);
         $connection = $this->connection($client, named: true);
 
         $this->assertTrue($connection->set('big', 'v'));
@@ -98,6 +111,69 @@ final class LateReplyTest extends TestCase
         $this->assertSame(['set', 'close', 'set'], array_values(array_intersect($client->calls, ['set', 'close'])));
         $this->assertSame(1, $this->rediscoveries);
         $this->assertCount(1, $this->logger->warnings());
+    }
+
+    public function test_a_pipeline_sent_halfway_over_tls_is_retried_on_a_new_socket(): void
+    {
+        $client = $this->cutOffClient('exec');
+        $connection = $this->connection($client);
+
+        $this->assertSame([true], $connection->pipeline(static fn ($pipeline) => $pipeline->set('big', 'v')));
+        $this->assertSame(['exec', 'close', 'exec'], array_values(array_intersect($client->calls, ['exec', 'close'])));
+        $this->assertCount(1, $this->logger->warnings());
+    }
+
+    /**
+     * The callback's commands go to phpredis directly, so the first sign is the next send, which OpenSSL refuses.
+     */
+    public function test_a_transaction_with_a_command_sent_halfway_over_tls_is_replayed_on_a_new_socket(): void
+    {
+        $client = $this->cutOffClient('set');
+        $connection = $this->connection($client);
+
+        $this->assertSame([true], $connection->transaction(static fn ($transaction) => $transaction->set('big', 'v')));
+        $this->assertSame(['set', 'close', 'set'], array_values(array_intersect($client->calls, ['set', 'close'])));
+        $this->assertCount(1, $this->logger->warnings());
+    }
+
+    public function test_a_command_sent_halfway_over_tls_in_a_transaction_opened_by_hand_is_raised_with_nothing_sent_after_it(): void
+    {
+        $client = $this->cutOffClient('set');
+        $connection = $this->connection($client);
+        $connection->multi();
+
+        $exception = $this->thrownBy(fn () => $connection->set('big', 'v'));
+
+        $this->assertInstanceOf(RedisException::class, $exception);
+        $this->assertStringStartsWith('Redis::set(): connection lost', $exception->getMessage());
+        $this->assertSame(['multi', 'set'], $client->sent());
+        $this->assertFalse($client->connected);
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * @return iterable<string, array{float, float, list<string>}>
+     */
+    public static function repliesOfFalse(): iterable
+    {
+        // how long the reply takes, the read timeout, and what is sent
+        yield 'in time' => [0.0, 2.0, ['set']];
+        yield 'slower than the read timeout, after a slow send or a reconnect' => [0.02, 0.01, ['set', 'ping']];
+        yield 'with no limit to the read' => [0.0, -1.0, ['set']];
+    }
+
+    /**
+     * @param  list<string>  $sent
+     */
+    #[DataProvider('repliesOfFalse')]
+    public function test_a_reply_of_false_is_handed_back_and_the_command_not_run_again(float $takes, float $readTimeout, array $sent): void
+    {
+        $client = new LosingClient(new RedisException('ERR refused'), errorReply: true, thrown: false, takes: $takes, readTimeout: $readTimeout);
+
+        $this->assertFalse($this->connection($client)->set('k', 'v', 'EX', 60, 'NX'));
+        $this->assertSame($sent, $client->sent());
+        $this->assertNotContains('close', $client->calls);
+        $this->assertSame([], $this->logger->warnings());
     }
 
     /**
@@ -189,6 +265,22 @@ final class LateReplyTest extends TestCase
     private function lateClient(string $message, ?string $failAt = null): LosingClient
     {
         return new LosingClient(new RedisException($message), $failAt, late: true);
+    }
+
+    /**
+     * A client whose first network call, or first call to the given method, is cut off midway after the read timeout.
+     */
+    private function cutOffClient(?string $failAt = null, bool $reported = false): LosingClient
+    {
+        return new LosingClient(
+            new ErrorException(self::CUT_OFF_SEND),
+            $failAt,
+            errorReply: true,
+            thrown: $reported,
+            replies: [true],
+            takes: 0.02,
+            readTimeout: 0.01,
+        );
     }
 
     /**

@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
+use Closure;
 use ErrorException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Redis;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
+use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
@@ -32,6 +36,20 @@ final class TlsTest extends IntegrationTestCase
 
     /** @var list<int> */
     private const array TLS_SENTINELS = [26490, 26491, 26492];
+
+    /**
+     * More than the socket's buffers hold: measured, they took 2.6 MB of a write before it stopped.
+     */
+    private const int LARGE_VALUE_BYTES = 8 * 1024 * 1024;
+
+    /**
+     * Settings under which an operation goes on until the sentinels have elected the replica.
+     *
+     * @var array<string, float|int>
+     */
+    private const array OUTLASTS_A_FAILOVER = [
+        'timeout' => 1.0, 'read_timeout' => 0.5, 'retry_attempts' => 100, 'retry_delay' => 250, 'retry_deadline' => 30_000,
+    ];
 
     /**
      * The test CA, which signed the servers' certificate.
@@ -147,6 +165,101 @@ final class TlsTest extends IntegrationTestCase
 
         $this->assertNotSame([], $this->logger->warnings());
         $this->assertStringContainsString('SSL: Handshake timed out', $this->logger->warnings()[0]);
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection, string): mixed, mixed}>
+     */
+    public static function largeWrites(): iterable
+    {
+        yield 'a command' => [static fn (PhpRedisSentinelConnection $c, string $value): mixed => $c->set('big', $value), true];
+        yield 'a pipeline' => [static fn (PhpRedisSentinelConnection $c, string $value): mixed => $c->pipeline(static fn (Redis $p) => $p->set('big', $value)), [true]];
+    }
+
+    /**
+     * The master stops reading, and the send stops halfway once the read timeout passes. Without TLS PHP reports that;
+     * with it, phpredis answers false and nothing is raised.
+     *
+     * @param  Closure(PhpRedisSentinelConnection, string): mixed  $write
+     */
+    #[DataProvider('largeWrites')]
+    public function test_a_large_write_to_a_master_that_hangs_lands_on_the_new_master(Closure $write, mixed $reply): void
+    {
+        $connection = $this->tlsConnection(self::OUTLASTS_A_FAILOVER);
+        $this->assertTrue($connection->ping());
+
+        Servers::pause(self::TLS_MASTER);
+
+        try {
+            $this->assertSame($reply, $write($connection, str_repeat('x', self::LARGE_VALUE_BYTES)));
+            $this->assertSame(self::TLS_REPLICA, $connection->client()->getPort());
+            $this->assertSame(self::LARGE_VALUE_BYTES, $connection->strlen('big'));
+        } finally {
+            Servers::resetTls();
+        }
+
+        $this->assertStringContainsString('connection lost, the server stopped reading', $this->logger->warnings()[0]);
+    }
+
+    /**
+     * The callback's commands go to phpredis directly, so the connection does not see the false. The sign is the EXEC,
+     * which OpenSSL refuses to send.
+     */
+    public function test_a_transaction_whose_master_hangs_during_a_large_write_is_replayed_on_the_new_master(): void
+    {
+        $connection = $this->tlsConnection(self::OUTLASTS_A_FAILOVER);
+        $queued = [];
+
+        try {
+            $replies = $connection->transaction(static function (Redis $transaction) use (&$queued): void {
+                if ($queued === []) {
+                    Servers::pause(self::TLS_MASTER);
+                }
+
+                $queued[] = $transaction->set('big', str_repeat('x', self::LARGE_VALUE_BYTES)) !== false;
+            });
+
+            $this->assertSame([false, true], $queued);
+            $this->assertSame([true], $replies);
+            $this->assertSame(self::TLS_REPLICA, $connection->client()->getPort());
+            $this->assertSame(self::LARGE_VALUE_BYTES, $connection->strlen('big'));
+        } finally {
+            Servers::resetTls();
+        }
+
+        $this->assertStringContainsString('bad length', $this->logger->warnings()[0]);
+    }
+
+    /**
+     * With no sentinel answering, the connection goes on with the client it has. The master holds half a SET from it,
+     * and would take the next one for the rest of the value.
+     */
+    public function test_a_large_write_cut_off_halfway_does_not_take_in_the_next_one(): void
+    {
+        $connection = $this->tlsConnection(['read_timeout' => 0.5, 'sentinel_timeout' => 0.2, 'retry_attempts' => 0]);
+        $this->assertTrue($connection->ping());
+
+        Servers::pause(self::TLS_MASTER, ...self::TLS_SENTINELS);
+
+        try {
+            $failure = null;
+
+            try {
+                $connection->set('big', str_repeat('a', self::LARGE_VALUE_BYTES));
+            } catch (SentinelFailoverException $exception) {
+                $failure = $exception;
+            }
+
+            Servers::unpause(self::TLS_MASTER);
+
+            $value = str_repeat('b', self::LARGE_VALUE_BYTES);
+            $this->assertTrue($connection->set('big', $value));
+            // Not assertSame(), which would print both values.
+            $this->assertTrue($connection->get('big') === $value, 'the second value, whole');
+            $this->assertStringContainsString('connection lost', (string) $failure?->getMessage());
+        } finally {
+            Servers::resetTls();
+        }
     }
 
     /**

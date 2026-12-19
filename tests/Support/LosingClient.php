@@ -25,7 +25,8 @@ use Throwable;
  * (`$errorReply`), which leaves both as they were, and becomes the last error; one to `exec()` still ends the mode,
  * as phpredis ends the pipeline or transaction whatever its reply. Only a RedisException becomes the last error: an
  * ErrorException stands for a notice or a warning. After the notice for a send cut off midway, every network call fails
- * to send until the client is closed. A failure phpredis does not throw (`$thrown` false) is answered with false.
+ * to send until the client is closed. A failure phpredis does not throw (`$thrown` false) is answered with false; a
+ * send cut off that way is one over TLS, after which the calls fail with OpenSSL's error.
  * `close()` closes the socket too and ends the mode, and the next network call that answers opens it again, as phpredis
  * reconnects on the next command.
  *
@@ -109,6 +110,8 @@ final class LosingClient
      *                        than `ERR AUTH`, with false.
      * @param  list<mixed>  $replies  What an exec() that ends a pipeline or transaction answers.
      * @param  bool  $late  Whether the failure gives up on a reply still on its way, leaving the socket open.
+     * @param  float  $takes  How long the call that fails takes, in seconds.
+     * @param  float  $readTimeout  The read timeout the client reports, in seconds.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -119,6 +122,8 @@ final class LosingClient
         private readonly bool $thrown = true,
         private readonly array $replies = [],
         private readonly bool $late = false,
+        private readonly float $takes = 0.0,
+        private readonly float $readTimeout = 2.0,
     ) {}
 
     /**
@@ -151,7 +156,9 @@ final class LosingClient
         $this->log?->append([$this, $method]);
 
         if ($this->broken) {
-            throw new ErrorException("Redis::{$method}(): Send of 14 bytes failed with errno=32 Broken pipe");
+            throw new ErrorException("Redis::{$method}(): ".($this->thrown
+                ? 'Send of 14 bytes failed with errno=32 Broken pipe'
+                : "SSL operation failed with code 1. OpenSSL Error messages:\nerror:0A00010F:SSL routines::bad length"));
         }
 
         if ($this->failure !== null && ($this->failAt === null || $this->failAt === $method) && $this->passes-- <= 0) {
@@ -194,7 +201,7 @@ final class LosingClient
         }
 
         return match ($method) {
-            'getoption' => ($arguments[0] ?? null) === Redis::OPT_READ_TIMEOUT ? 2.0 : 0,
+            'getoption' => ($arguments[0] ?? null) === Redis::OPT_READ_TIMEOUT ? $this->readTimeout : 0,
             'getmode' => $this->mode,
             'isconnected' => $this->connected,
             'getlasterror' => $this->lastError,
@@ -211,6 +218,7 @@ final class LosingClient
     {
         $this->failure = null;
         $this->failed = true;
+        usleep((int) ($this->takes * 1_000_000));
 
         if ($this->late) {
             $this->unread = self::LATE_REPLY;

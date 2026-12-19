@@ -187,6 +187,11 @@ final class SentinelRetryPolicyTest extends TestCase
         $this->assertTrue($policy->isRetryable(
             new ErrorException('Redis::set(): Send of 30920632 bytes failed with errno=11 Resource temporarily unavailable'),
         ));
+        // Over TLS PHP does not report the second one; the next send fails instead.
+        $this->assertTrue($policy->isRetryable(
+            new ErrorException("Redis::exec(): SSL operation failed with code 1. OpenSSL Error messages:\nerror:0A00010F:SSL routines::bad length"),
+        ));
+        $this->assertFalse($policy->isRetryable(new RedisException('ERR Protocol error: invalid bulk length')));
         $this->assertFalse($policy->isRetryable(new ErrorException('Undefined array key "host"')));
     }
 
