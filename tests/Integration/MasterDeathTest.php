@@ -53,13 +53,17 @@ final class MasterDeathTest extends IntegrationTestCase
     }
 
     /**
-     * The master the sentinels elected in place of the dead one.
+     * The master the sentinels elected in place of the dead one, as the first sentinel names it. A connection can be
+     * on it a moment sooner: while the first still names the dead one, the next sentinel is asked.
      */
     private function electedMaster(): int
     {
-        $master = Servers::namedMaster();
-        $this->assertContains($master, Servers::REPLICAS, 'a replica was promoted');
+        Servers::waitUntil(
+            fn (): bool => in_array(Servers::namedMaster(), Servers::REPLICAS, true),
+            5,
+            'the first sentinel to name a replica',
+        );
 
-        return $master;
+        return Servers::namedMaster();
     }
 }

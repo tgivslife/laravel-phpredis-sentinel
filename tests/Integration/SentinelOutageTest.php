@@ -193,6 +193,34 @@ final class SentinelOutageTest extends IntegrationTestCase
         $this->assertSame([], $this->logger->warnings());
     }
 
+    /**
+     * The first sentinel names a node that is gone: the next one is asked within the same attempt.
+     */
+    public function test_an_outdated_first_sentinel_that_names_a_dead_node_does_not_block_opening(): void
+    {
+        $this->outdateTheFirstSentinel(6399);
+
+        $seconds = $this->seconds(fn () => $this->assertOpenOnTheMaster());
+
+        $this->assertLessThan(0.5, $seconds);
+        $this->assertSame([], $this->logger->warnings(), 'not a retry');
+    }
+
+    /**
+     * The first sentinel names a replica, which answers reads, so only a write finds out. The retry's role check
+     * refuses the replica, and the next sentinel is asked.
+     */
+    public function test_an_outdated_first_sentinel_that_names_a_replica_does_not_block_writing(): void
+    {
+        $this->outdateTheFirstSentinel(Servers::REPLICAS[0]);
+
+        $connection = $this->sentinelConnection();
+
+        $this->assertTrue($connection->set('written', '1'));
+        $this->assertSame(Servers::MASTER, $connection->client()->getPort());
+        $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
+    }
+
     public function test_with_a_replica_stopped_a_failover_promotes_the_other_and_a_held_connection_follows(): void
     {
         $connection = $this->sentinelConnection();
@@ -208,6 +236,20 @@ final class SentinelOutageTest extends IntegrationTestCase
         $this->assertTrue($connection->set('after', '1'));
         $this->assertSame($master, $connection->client()->getPort());
         $this->assertCount(1, $this->logger->warnings(), implode("\n", $this->logger->warnings()));
+    }
+
+    /**
+     * Have the first sentinel name the node on the given port as the master, and keep the others from correcting it:
+     * they do so by publishing to it. differences() sees the change, so the next test's setUp() resets the servers.
+     */
+    private function outdateTheFirstSentinel(int $port): void
+    {
+        $sentinel = Servers::node(Servers::SENTINELS[0]);
+
+        $this->assertTrue($sentinel->rawCommand('ACL', 'SETUSER', 'default', '-publish'));
+        $this->assertTrue($sentinel->rawCommand('SENTINEL', 'REMOVE', Servers::SERVICE));
+        $this->assertTrue($sentinel->rawCommand('SENTINEL', 'MONITOR', Servers::SERVICE, Servers::HOST, (string) $port, '2'));
+        $this->assertSame($port, Servers::namedMaster());
     }
 
     private function assertOpenOnTheMaster(): void

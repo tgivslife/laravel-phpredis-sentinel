@@ -63,6 +63,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
      * @param  list<string>  $infoErrorHosts  Hosts whose INFO throws.
      * @param  array<string, int>  $buildMs  host => how far building its client moves the clock.
      * @param  array<string, int>  $commandMs  auth, select, client or info => how far each call moves the clock.
+     * @param  list<string>  $wrongPasswordHosts  Hosts that refuse the password.
      */
     private function connector(
         array $sentinels,
@@ -73,6 +74,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         array $infoErrorHosts = [],
         array $buildMs = [],
         array $commandMs = [],
+        array $wrongPasswordHosts = [],
     ): PhpRedisSentinelConnector {
         $sentinelClient = function (string $host, int $port, array $config) use ($sentinels): RedisSentinel {
             $this->discoveries++;
@@ -93,7 +95,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         };
 
         $dataClient = function (array $config) use (
-            $deadMasters, $replicaHosts, $deadConnectMs, $noInfoHosts, $infoErrorHosts, $buildMs, $commandMs,
+            $deadMasters, $replicaHosts, $deadConnectMs, $noInfoHosts, $infoErrorHosts, $buildMs, $commandMs, $wrongPasswordHosts,
         ): Redis {
             $this->clientHosts[] = "{$config['host']}:{$config['port']}";
             $this->clientConfigs[] = $config;
@@ -103,6 +105,10 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                 $this->clock->advance($deadConnectMs);
 
                 throw new RedisException("read error on connection to {$config['host']}:{$config['port']}");
+            }
+
+            if (in_array($config['host'], $wrongPasswordHosts, true)) {
+                throw new RedisException('WRONGPASS invalid username-password pair or user is disabled.');
             }
 
             $role = match (true) {
@@ -734,6 +740,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
 
         $this->assertSame(['10.0.0.9:6380', '10.0.0.2:6381'], $this->clientHosts, 'the cached master first, then a rediscovery');
         $this->assertSame(1, $this->discoveries);
+        $this->assertCount(1, $this->logger->warnings(), 'the rediscovery is a retry');
         $this->assertInstanceOf(PhpRedisSentinelConnection::class, $connection);
     }
 
@@ -834,6 +841,147 @@ final class PhpRedisSentinelConnectorTest extends TestCase
 
         $this->assertSame(['10.0.0.7:6380'], $this->clientHosts, 'still served from the cache');
         $this->assertSame(0, $this->discoveries);
+    }
+
+    /**
+     * The first sentinel still names a node that is gone: the next one is asked in the same attempt. Two sentinels
+     * disagree, so the node it names gets the role check, which a first attempt otherwise goes without.
+     */
+    public function test_when_the_master_a_sentinel_names_is_dead_the_next_sentinel_is_asked_at_once(): void
+    {
+        $config = $this->config('outdated:26379,good:26379,third:26379', ['retry_attempts' => 0]);
+
+        $connector = $this->connector([
+            'outdated:26379' => static fn (): array => ['10.0.0.7', '6379'],
+            'good:26379' => static fn (): array => ['10.0.0.2', '6379'],
+        ], deadMasters: ['10.0.0.7']);
+
+        $connector->connect($config, []);
+
+        $this->assertSame(['10.0.0.7:6379', '10.0.0.2:6379'], $this->clientHosts);
+        $this->assertSame(2, $this->discoveries, 'no sentinel is asked after the one that names a usable master');
+        $this->assertSame(1, $this->clients[0]->infoCalls, 'the role check');
+        $this->assertSame([], $this->logger->warnings(), 'not a retry');
+
+        $connector->connect($config, []);
+
+        $this->assertSame('10.0.0.2:6379', $this->clientHosts[2] ?? null, 'the usable one is cached');
+        $this->assertSame(2, $this->discoveries);
+    }
+
+    /**
+     * @return array<string, array{array<string, list<string>>}>
+     */
+    public static function nodesTheRoleCheckRefuses(): array
+    {
+        return [
+            'a replica' => [['replicaHosts' => ['10.0.0.7']]],
+            'an INFO that throws' => [['infoErrorHosts' => ['10.0.0.7']]],
+            'an INFO that is not an array' => [['noInfoHosts' => ['10.0.0.7']]],
+        ];
+    }
+
+    /**
+     * @param  array<string, list<string>>  $refusal
+     */
+    #[DataProvider('nodesTheRoleCheckRefuses')]
+    public function test_when_the_role_check_refuses_the_node_a_sentinel_names_the_next_sentinel_is_asked_at_once(array $refusal): void
+    {
+        $connection = $this->connector([
+            'outdated:26379' => static fn (): array => ['10.0.0.7', '6379'],
+            'good:26379' => static fn (): array => ['10.0.0.2', '6379'],
+        ], ...$refusal)->connect($this->config('outdated:26379,good:26379'), []);
+
+        $rebuild = (new ReflectionProperty(PhpRedisConnection::class, 'connector'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $rebuild);
+        $this->forgetRecordings();
+
+        $this->assertSame($rebuild(), $this->clients[1] ?? null);
+        $this->assertSame(['10.0.0.7:6379', '10.0.0.2:6379'], $this->clientHosts);
+        $this->assertSame(2, $this->discoveries);
+    }
+
+    /**
+     * A master that has died, before any sentinel names another: it is tried once an attempt, and its own failure is
+     * raised.
+     */
+    public function test_a_dead_master_every_sentinel_names_is_tried_once_an_attempt(): void
+    {
+        $dead = static fn (): array => ['10.0.0.7', '6379'];
+
+        $connector = $this->connector(
+            ['s1:26379' => $dead, 's2:26379' => $dead, 'unaware:26379' => static fn (): bool => false, 's5:26379' => $dead],
+            deadMasters: ['10.0.0.7'],
+        );
+
+        try {
+            $connector->connect($this->config('s1:26379,s2:26379,unaware:26379,down:26379,s5:26379', ['retry_attempts' => 1]), []);
+            $this->fail('Expected the dead master to fail the connect.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertSame('read error on connection to 10.0.0.7:6379', $exception->getPrevious()?->getMessage());
+            $this->assertSame(['10.0.0.7:6379', '10.0.0.7:6379'], $this->clientHosts, 'once an attempt');
+            $this->assertSame(10, $this->discoveries, 'every sentinel, in both attempts');
+        }
+    }
+
+    public function test_when_no_node_the_sentinels_name_can_be_used_the_failure_names_each_and_is_retried(): void
+    {
+        $connector = $this->connector([
+            's1:26379' => static fn (): array => ['10.0.0.7', '6379'],
+            's2:26379' => static fn (): array => ['10.0.0.9', '6380'],
+        ], deadMasters: ['10.0.0.7'], replicaHosts: ['10.0.0.9']);
+
+        try {
+            $connector->connect(['sentinel_service' => 'orders'] + $this->config('s1:26379,s2:26379', ['retry_attempts' => 1]), []);
+            $this->fail('Expected neither node to be usable.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertInstanceOf(SentinelDiscoveryException::class, $exception->getPrevious());
+            $this->assertSame(
+                'No Redis master the sentinels name for service [orders] can be used:'
+                .' 10.0.0.7:6379 (read error on connection to 10.0.0.7:6379);'
+                .' 10.0.0.9:6380 (The node the sentinels named as master [10.0.0.9:6380] reports role:slave'
+                .' - the promotion has not landed yet.)',
+                $exception->getPrevious()->getMessage(),
+            );
+            $this->assertCount(1, $this->logger->warnings());
+            $this->assertSame(4, $this->discoveries);
+        }
+    }
+
+    /**
+     * Another sentinel has no better answer to a wrong password, so it is raised at once.
+     */
+    public function test_a_failure_that_is_not_a_failover_asks_no_other_sentinel(): void
+    {
+        $connector = $this->connector([
+            's1:26379' => static fn (): array => ['10.0.0.7', '6379'],
+            's2:26379' => static fn (): array => ['10.0.0.2', '6379'],
+        ], wrongPasswordHosts: ['10.0.0.7']);
+
+        try {
+            $connector->connect($this->config('s1:26379,s2:26379'), []);
+            $this->fail('Expected the wrong password to be raised.');
+        } catch (RedisException $exception) {
+            $this->assertSame('WRONGPASS invalid username-password pair or user is disabled.', $exception->getMessage());
+            $this->assertSame(1, $this->discoveries);
+            $this->assertSame(['10.0.0.7:6379'], $this->clientHosts);
+        }
+    }
+
+    public function test_a_dead_master_that_spends_the_budget_has_no_other_sentinel_asked(): void
+    {
+        $connector = $this->connector([
+            's1:26379' => static fn (): array => ['10.0.0.7', '6379'],
+            's2:26379' => static fn (): array => ['10.0.0.2', '6379'],
+        ], deadMasters: ['10.0.0.7'], deadConnectMs: 60);
+
+        try {
+            $connector->connect($this->config('s1:26379,s2:26379', ['retry_deadline' => 40]), []);
+            $this->fail('Expected the budget to run out on the dead master.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertSame('read error on connection to 10.0.0.7:6379', $exception->getPrevious()?->getMessage());
+            $this->assertSame(1, $this->discoveries);
+        }
     }
 
     /**
