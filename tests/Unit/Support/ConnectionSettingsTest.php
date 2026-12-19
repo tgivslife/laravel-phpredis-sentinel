@@ -131,7 +131,7 @@ final class ConnectionSettingsTest extends TestCase
 
         $this->expectExceptionObject(new SentinelConfigurationException(
             'sentinel_hots is not a Sentinel setting; the settings are sentinel_hosts, sentinel_service, sentinel_username,'
-            .' sentinel_password, sentinel_timeout, sentinel_scheme and sentinel_context.'
+            .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_scheme and sentinel_context.'
         ));
 
         ConnectionSettings::refuseUnknownSentinelKeys(['sentinel_hots' => 's1']);

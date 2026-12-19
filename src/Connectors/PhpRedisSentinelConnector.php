@@ -13,6 +13,7 @@ use RedisException;
 use RedisSentinel;
 use RuntimeException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
+use Tgi\LaravelPhpRedisSentinel\Discovery\MasterCheck;
 use Tgi\LaravelPhpRedisSentinel\Discovery\SentinelClientFactory;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
@@ -36,6 +37,9 @@ use WeakMap;
  * Opening the connection runs in the retry budget too: php-fpm reconnects on every request, so a request during
  * an election fails while connecting. A fleet where no sentinel answers fails at once, naming every host tried, as
  * do configuration errors and errors that are not failover-class.
+ *
+ * A connection held open asks again every `sentinel_check_interval`, a second by default and never with 0, whether the
+ * master has moved: see {@see MasterCheck}.
  *
  * @internal
  */
@@ -75,6 +79,14 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * @var array<string, array{0: string, 1: int}>
      */
     private static array $resolvedMasters = [];
+
+    /**
+     * Per-process checks of the master, one for each masterCacheKey() and the settings that pace it, so that the
+     * connections of a process share one.
+     *
+     * @var array<string, MasterCheck>
+     */
+    private static array $masterChecks = [];
 
     private readonly SentinelClientFactory $sentinelClients;
 
@@ -160,6 +172,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         $service = ConnectionSettings::string($config, 'sentinel_service', 'mymaster');
         $hosts = $this->sentinelClients->parseHosts(ConnectionSettings::hostList($config));
         $sentinelTimeout = ConnectionSettings::sentinelTimeout($config);
+        $checkInterval = ConnectionSettings::wholeNumber($config, 'sentinel_check_interval', 1000, 'milliseconds');
         $cacheKey = self::masterCacheKey($service, $hosts, $config);
 
         // Read once, from the merge the client is built from, so a bad value fails here and not at a failover.
@@ -175,8 +188,11 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
 
         $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
 
+        $check = $checkInterval === 0 ? null : self::$masterChecks["{$cacheKey}|{$checkInterval}|{$sentinelTimeout}"]
+            ??= new MasterCheck($hosts, $checkInterval, $sentinelTimeout, $this->clock);
+
         $connector = function (bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null) use (
-            $config, $clientConfig, $service, $hosts, $sentinelTimeout, $cacheKey, $timeout, $readTimeout, $policy,
+            $config, $clientConfig, $service, $hosts, $sentinelTimeout, $cacheKey, $timeout, $readTimeout, $policy, $check,
         ): Redis {
             $failures = [];
 
@@ -206,11 +222,24 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
                 }
 
                 self::$resolvedMasters[$cacheKey] = $this->nodes[$client] = [$host, $port];
+                $check?->foundOn([$host, $port]);
 
                 return $client;
             }
 
             throw self::noUsableMaster($service, $failures);
+        };
+
+        $ask = fn (string $host, int $port, RecoveryDeadline $deadline): ?array => $this->masterNamedBy(
+            $host, $port, $config, $service, $sentinelTimeout, $deadline,
+        );
+
+        $open = function (string $host, int $port, RecoveryDeadline $deadline) use ($clientConfig, $cacheKey, $timeout, $readTimeout): Redis {
+            $client = $this->openClient($host, $port, $clientConfig, $timeout, $readTimeout, $deadline, checkRole: true);
+
+            self::$resolvedMasters[$cacheKey] = $this->nodes[$client] = [$host, $port];
+
+            return $client;
         };
 
         // The first attempt may use the cached address; every retry rediscovers, so a stale entry costs one attempt.
@@ -232,6 +261,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         // Read as sendSetupCommands() reads it, from the merge every client is built from.
         return new PhpRedisSentinelConnection(
             $client, $connector, self::withoutDiscoveryKeys($config), $policy, $this->logger, ! empty($merged['name']),
+            $check === null ? null : fn (Redis $client): Redis => $check->follow($client, $this->nodes[$client] ?? null, $ask, $open),
         );
     }
 
@@ -570,6 +600,28 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
                 implode('; ', $failures),
                 self::tlsHint($config, $wentAway === count($hosts)),
             ), anySentinelAnswered: $answered);
+        }
+    }
+
+    /**
+     * The master one sentinel names, or null when it names none or does not answer.
+     *
+     * @param  array<string, mixed>  $config
+     * @return array{0: string, 1: int}|null
+     */
+    private function masterNamedBy(
+        string $host,
+        int $port,
+        array $config,
+        string $service,
+        float $sentinelTimeout,
+        RecoveryDeadline $deadline,
+    ): ?array {
+        try {
+            return self::usableAddress(($this->sentinels)($host, $port, $this->clampSentinelTimeout($config, $sentinelTimeout, $deadline))
+                ->getMasterAddrByName($service));
+        } catch (Throwable) {
+            return null;
         }
     }
 

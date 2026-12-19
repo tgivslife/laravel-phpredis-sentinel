@@ -35,6 +35,14 @@ final class RepeatedFailoversTest extends IntegrationTestCase
     private const string CHANNEL = 'rounds';
 
     /**
+     * The connections the worker holds, by the name of their clients. The two that ask do so by default, every second,
+     * whether the master has moved.
+     *
+     * @var list<string>
+     */
+    private const array HELD_BY_THE_WORKER = ['plain', 'persistent', 'asking', 'asking-persistent'];
+
+    /**
      * The sockets a sentinel has when no client is left open: one from each of its two peers, and the one that asks.
      */
     private const int SENTINEL_CLIENTS = 3;
@@ -59,11 +67,18 @@ final class RepeatedFailoversTest extends IntegrationTestCase
             Servers::node($master)->publish(self::CHANNEL, $value);
 
             $work = $this->report($children['worker']);
-            $this->assertSame(['plain' => $master, 'persistent' => $master, 'later' => $master], $work['ports'], "round {$round}");
+            $this->assertSame(array_fill_keys([...self::HELD_BY_THE_WORKER, 'later'], $master), $work['ports'], "round {$round}");
             $this->assertSame([[Servers::HOST, $master]], $work['cached_masters'], "round {$round}");
             $this->assertRetried($retries, $work['warnings']['plain'], 'Connection lost');
             $this->assertRetried($retries, $work['warnings']['persistent'], 'Connection lost');
+            $this->assertSame([], $work['warnings']['asking'], "round {$round}");
+            $this->assertSame([], $work['warnings']['asking-persistent'], "round {$round}");
             $this->assertSame([], $work['warnings']['later'], "round {$round}: the cached master is the current one");
+            $this->assertSame(
+                array_fill(0, 2 * $retries, 'Redis sentinel connection [default]: the master has moved, continuing on '.Servers::HOST.":{$master}"),
+                $work['moves'],
+                "round {$round}: the two that ask, once each",
+            );
 
             $received = $this->report($children['subscriber']);
             $this->assertSame([$value, $master], [$received['message'], $received['port']], "round {$round}");
@@ -75,7 +90,7 @@ final class RepeatedFailoversTest extends IntegrationTestCase
             $this->assertOnlyTheHeldClientsAreOpen($master);
 
             $this->assertSame(
-                ['worker' => 2, 'subscriber' => 1],
+                ['worker' => count(self::HELD_BY_THE_WORKER), 'subscriber' => 1],
                 array_map(static fn (array $used): int => $used['descriptors'], $usage),
                 "round {$round}: one descriptor for each connection held",
             );
@@ -85,7 +100,8 @@ final class RepeatedFailoversTest extends IntegrationTestCase
             }
         }
 
-        $this->assertSame([$value, $value, $value], Servers::node($master)->mGet(['plain', 'persistent', 'later']));
+        $written = [...self::HELD_BY_THE_WORKER, 'later'];
+        $this->assertSame(array_fill(0, count($written), $value), Servers::node($master)->mGet($written));
 
         // Only now: a subscriber gone earlier would be missing from the servers' clients above.
         Servers::node($master)->publish(self::CHANNEL, 'stop');
@@ -101,21 +117,34 @@ final class RepeatedFailoversTest extends IntegrationTestCase
      * A process that writes the round's number through a plain and a persistent connection held all along, once the
      * node they are on is demoted, and through one opened after it, as a later request in the same process would be.
      *
+     * Two more connections, one plain and one persistent, ask whether the master has moved, and write all through the
+     * failover, so that they leave the old master while their sockets to it are still open.
+     *
      * It reports twice a round: what it did, then what it uses. It goes on until the test ends and kills it.
      */
     private function worker(): Child
     {
         return $this->fork(function (Closure $progress): never {
             $inherited = self::descriptors();
-            $held = [
-                'plain' => $this->sentinelConnection(['name' => 'plain']),
-                'persistent' => $this->sentinelConnection(['name' => 'persistent', 'persistent' => true]),
-            ];
+            $held = [];
+
+            foreach (self::HELD_BY_THE_WORKER as $name) {
+                $held[$name] = $this->sentinelConnection([
+                    'name' => $name,
+                    'persistent' => str_ends_with($name, 'persistent'),
+                    'sentinel_check_interval' => str_starts_with($name, 'asking') ? 1000 : 0,
+                ]);
+            }
 
             for ($round = 0; ; $round++) {
                 if ($round > 0) {
                     $port = $held['plain']->client()->getPort();
-                    Servers::waitUntil(fn (): bool => Servers::role($port) === 'slave', 60, "the demotion of {$port}");
+                    Servers::waitUntil(function () use ($held, $port): bool {
+                        $held['asking']->set('meanwhile', 'asking');
+                        $held['asking-persistent']->set('meanwhile', 'asking-persistent');
+
+                        return Servers::role($port) === 'slave';
+                    }, 60, "the demotion of {$port}");
                 }
 
                 $progress($this->work($held, self::value($round)));
@@ -149,6 +178,7 @@ final class RepeatedFailoversTest extends IntegrationTestCase
         return json_encode([
             'ports' => $ports,
             'warnings' => $warnings,
+            'moves' => $this->logger->takeInfos(),
             'cached_masters' => array_values((new ReflectionProperty(PhpRedisSentinelConnector::class, 'resolvedMasters'))->getValue()),
         ], JSON_THROW_ON_ERROR);
     }
@@ -254,10 +284,10 @@ final class RepeatedFailoversTest extends IntegrationTestCase
     private function assertOnlyTheHeldClientsAreOpen(int $master): void
     {
         foreach ([Servers::MASTER, ...Servers::REPLICAS] as $port) {
-            $held = array_intersect(Servers::clientNames($port), ['plain', 'persistent', 'subscriber']);
-            sort($held);
+            $names = [...self::HELD_BY_THE_WORKER, 'subscriber'];
+            $held = array_values(array_intersect(Servers::clientNames($port), $names));
 
-            $this->assertSame($port === $master ? ['persistent', 'plain', 'subscriber'] : [], $held, "the held clients on {$port}");
+            $this->assertEqualsCanonicalizing($port === $master ? $names : [], $held, "the held clients on {$port}");
         }
 
         // Waited for, not read once: the containers' health checks connect to the sentinels for a moment too.

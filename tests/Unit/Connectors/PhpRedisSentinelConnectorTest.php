@@ -211,6 +211,19 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         return ['sentinel_hosts' => $hosts, 'sentinel_service' => 'svc-'.uniqid(), 'retry_delay' => 0] + $extra;
     }
 
+    /**
+     * What the connection asks before an operation: its client in, the same or a client of the new master out.
+     *
+     * @return Closure(Redis): Redis
+     */
+    private function follow(PhpRedisSentinelConnection $connection): Closure
+    {
+        $follow = (new ReflectionProperty($connection, 'follow'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $follow);
+
+        return $follow;
+    }
+
     private function forgetRecordings(): void
     {
         $this->discoveries = 0;
@@ -280,6 +293,9 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             'hosts entry' => [['sentinel_hosts' => [['s1']]], 'sentinel_hosts entries must be strings, array given.'],
             'service' => [['sentinel_service' => []], 'sentinel_service must be a string, array given.'],
             'sentinel_timeout' => [['sentinel_timeout' => []], 'sentinel_timeout must be a positive number of seconds, array given.'],
+            'sentinel_check_interval in seconds' => [
+                ['sentinel_check_interval' => 0.5], 'sentinel_check_interval must be a whole number of milliseconds, 0 or more, 0.5 given.',
+            ],
             'retry_delay in seconds' => [['retry_delay' => 0.5], 'retry_delay must be a whole number of milliseconds, 0 or more, 0.5 given.'],
             'database' => [['database' => []], 'database must be a number, array given.'],
             'password entry' => [['password' => [['ops']]], 'password must be a string, array given.'],
@@ -385,7 +401,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         } catch (SentinelConfigurationException $exception) {
             $this->assertSame(
                 "{$key} is not a Sentinel setting; the settings are sentinel_hosts, sentinel_service, sentinel_username,"
-                .' sentinel_password, sentinel_timeout, sentinel_scheme and sentinel_context.',
+                .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_scheme and sentinel_context.',
                 $exception->getMessage(),
             );
             $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
@@ -1042,6 +1058,121 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $connector->connect($config, []);
         $this->assertSame(['10.0.0.9:6379', '10.0.0.9:6380', '10.0.0.9:6380'], $this->clientHosts, 'and cached');
         $this->assertSame(3, $this->discoveries);
+    }
+
+    public function test_a_connection_held_open_asks_most_sentinels_every_second_by_default_whether_the_master_has_moved(): void
+    {
+        $answersAfterMs = 0;
+        $answer = function () use (&$answersAfterMs): array {
+            $this->clock->advance($answersAfterMs);
+
+            return ['10.0.0.9', '6379'];
+        };
+        $connection = $this->connector(['s1:26379' => $answer, 's2:26379' => $answer, 's3:26379' => $answer])
+            ->connect($this->config('s1:26379,s2:26379,s3:26379'), []);
+        $follow = $this->follow($connection);
+        $this->forgetRecordings();
+        $answersAfterMs = 100;
+
+        $this->clock->advance(999);
+        $this->assertSame($connection->client(), $follow($connection->client()));
+        $this->assertSame(0, $this->discoveries);
+
+        $this->clock->advance(1);
+        $this->assertSame($connection->client(), $follow($connection->client()));
+        $this->assertSame([0.5, 0.4], $this->sentinelTimeouts, 'two of three, within one timeout');
+        $this->assertSame([], $this->clients, 'none opened');
+    }
+
+    public function test_the_check_of_the_master_is_paced_by_the_setting_and_0_turns_it_off(): void
+    {
+        $connector = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6379']]);
+        $config = $this->config('s1:26379');
+
+        $slow = $connector->connect($config, []);
+        $fast = $connector->connect(['sentinel_check_interval' => '250'] + $config, []);
+        $never = $connector->connect(['sentinel_check_interval' => 0] + $config, []);
+        $this->forgetRecordings();
+        $this->clock->advance(250);
+
+        $this->follow($slow)($slow->client());
+        $this->assertSame(0, $this->discoveries);
+        $this->follow($fast)($fast->client());
+        $this->assertSame(1, $this->discoveries);
+        $this->assertNull((new ReflectionProperty($never, 'follow'))->getValue($never));
+    }
+
+    /**
+     * The connections of a process ask once for all of them, and those opened later start on the new master. The first
+     * sentinel is down.
+     */
+    public function test_once_the_sentinels_name_another_node_every_connection_gets_a_client_of_it(): void
+    {
+        $config = $this->config('down:26379,s1:26379,s2:26379', ['retry_deadline' => 0]);
+        $port = '6379';
+        $answer = static function () use (&$port): array {
+            return ['10.0.0.9', $port];
+        };
+        $connector = $this->connector(['s1:26379' => $answer, 's2:26379' => $answer]);
+        $connections = [$connector->connect($config, []), $connector->connect($config, [])];
+        $this->forgetRecordings();
+
+        $port = '6380';
+        $this->clock->advance(1000);
+
+        foreach ($connections as $i => $connection) {
+            $follow = $this->follow($connection);
+            $client = $follow($connection->client());
+
+            $this->assertSame($client, $this->clients[$i] ?? null);
+            $this->assertSame(1, $this->clients[$i]->infoCalls, 'verified as the master');
+            $this->assertSame(2.0, end($this->clients[$i]->readTimeouts), 'under its own read timeout again');
+            $this->assertSame($client, $follow($client), 'and stays');
+        }
+
+        $this->assertSame(3, $this->discoveries, 'every sentinel, once');
+
+        $connector->connect($config, []);
+        $this->assertSame(['10.0.0.9:6380', '10.0.0.9:6380', '10.0.0.9:6380'], $this->clientHosts);
+        $this->assertSame(3, $this->discoveries, 'cached');
+    }
+
+    /**
+     * The sentinels name the new master before it calls itself one.
+     */
+    public function test_a_connection_stays_where_it_is_while_the_node_the_sentinels_name_is_a_replica(): void
+    {
+        $answers = [['10.0.0.9', '6379'], ['10.0.0.7', '6379']];
+        $connection = $this->connector(['s1:26379' => static function () use (&$answers): mixed {
+            return array_shift($answers);
+        }], replicaHosts: ['10.0.0.7'])->connect($this->config('s1:26379'), []);
+
+        $this->clock->advance(1000);
+
+        $this->assertSame($connection->client(), $this->follow($connection)($connection->client()));
+        $this->assertSame(['10.0.0.9:6379', '10.0.0.7:6379'], $this->clientHosts);
+    }
+
+    /**
+     * The check that moved it is over, and its answer is older than where the connection has found the master since.
+     */
+    public function test_a_connection_that_has_rediscovered_the_master_is_not_taken_back_by_the_last_check(): void
+    {
+        $port = '6380';
+        $connection = $this->connector(['s1:26379' => static function () use (&$port): array {
+            return ['10.0.0.9', $port];
+        }])->connect($this->config('s1:26379'), []);
+        $this->clock->advance(1000);
+        $follow = $this->follow($connection);
+        $follow($connection->client());
+
+        $port = '6381';
+        $rebuild = (new ReflectionProperty(PhpRedisConnection::class, 'connector'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $rebuild);
+        $rediscovered = $rebuild();
+
+        $this->assertInstanceOf(Redis::class, $rediscovered);
+        $this->assertSame($rediscovered, $follow($rediscovered));
     }
 
     /**

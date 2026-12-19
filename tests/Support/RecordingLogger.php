@@ -39,6 +39,16 @@ final class RecordingLogger extends AbstractLogger
     }
 
     /**
+     * The messages logged as information, in order.
+     *
+     * @return list<string>
+     */
+    public function infos(): array
+    {
+        return $this->messages[LogLevel::INFO] ?? [];
+    }
+
+    /**
      * The messages logged as warnings since the last call, in order, which the logger then forgets.
      *
      * @return list<string>
@@ -49,5 +59,18 @@ final class RecordingLogger extends AbstractLogger
         unset($this->messages[LogLevel::WARNING]);
 
         return $warnings;
+    }
+
+    /**
+     * The messages logged as information since the last call, in order, which the logger then forgets.
+     *
+     * @return list<string>
+     */
+    public function takeInfos(): array
+    {
+        $infos = $this->infos();
+        unset($this->messages[LogLevel::INFO]);
+
+        return $infos;
     }
 }

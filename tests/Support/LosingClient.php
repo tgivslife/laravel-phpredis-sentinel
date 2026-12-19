@@ -14,8 +14,8 @@ use Throwable;
  * A client whose first network call throws the given failure and whose later calls all answer, recording each call.
  *
  * Stands in for phpredis without a server: every method arrives through __call. Reading and writing options,
- * closing, the mode, the connection state, the last-error calls and phpredis's local `_` helpers are not network
- * calls and never fail.
+ * closing, the mode, the connection state, the address, the last-error calls and phpredis's local `_` helpers are not
+ * network calls and never fail.
  *
  * It keeps phpredis's mode: `multi()` and `pipeline()` hand back the client itself and change the mode, a `multi()`
  * inside a pipeline leaves it a pipeline, `exec()` ends the innermost, a transaction's EXEC inside a pipeline being
@@ -54,6 +54,7 @@ final class LosingClient
      */
     private const array LOCAL = [
         'getoption', 'setoption', 'close', 'getlasterror', 'clearlasterror', 'isconnected', 'getmode', 'gettransferredbytes',
+        'gethost', 'getport',
     ];
 
     /**
@@ -232,6 +233,8 @@ final class LosingClient
             'isconnected' => $this->connected,
             'getlasterror' => $this->lastError,
             'gettransferredbytes' => [$this->bytesSent, 0],
+            'gethost' => '10.0.0.9',
+            'getport' => 6379,
             default => true,
         };
     }

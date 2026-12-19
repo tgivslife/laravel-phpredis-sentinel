@@ -8,7 +8,8 @@ use Closure;
 
 /**
  * Turns the package's failover retries off while a callback runs, connecting included, so a health check reports
- * Redis's state instead of repairing it.
+ * Redis's state instead of repairing it. Nor does a connection held open ask the sentinels whether the master has
+ * moved.
  *
  * Process-wide, since connecting is retried before any connection object exists, and restored afterward, even on
  * an exception. phpredis' own socket retries are unaffected.

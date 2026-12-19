@@ -59,9 +59,10 @@ abstract class IntegrationTestCase extends TestCase
 
         $this->ensureCanonicalServers();
 
-        // The connector caches each service's master for the process. After a test that failed over, the reset makes
-        // the cached node a replica again, and a cache hit runs no role check.
+        // The connector caches each service's master for the process, and what its last check of it found. After a test
+        // that failed over, the reset makes the cached node a replica again, and a cache hit runs no role check.
         (new ReflectionProperty(PhpRedisSentinelConnector::class, 'resolvedMasters'))->setValue(null, []);
+        (new ReflectionProperty(PhpRedisSentinelConnector::class, 'masterChecks'))->setValue(null, []);
 
         $this->logger = new RecordingLogger;
         $this->application()->instance(LoggerInterface::class, $this->logger);
@@ -79,6 +80,9 @@ abstract class IntegrationTestCase extends TestCase
     /**
      * A Sentinel connection opened by Laravel's manager with the package's provider, listing all three sentinels.
      *
+     * It does not ask them whether the master has moved, as it would every second by default, unless the settings say
+     * so: a test about the retries needs a command to meet the failover. MasterCheckTest is about the asking.
+     *
      * Typed as what it is: the manager returns the base Connection, whose `@mixin Redis` would resolve scan() to
      * phpredis's own signature instead of Laravel's.
      *
@@ -92,7 +96,11 @@ abstract class IntegrationTestCase extends TestCase
         $app['config']->set('database.redis', [
             'client' => 'phpredis',
             'options' => $options,
-            'default' => $settings + ['sentinel_hosts' => self::SENTINEL_HOSTS, 'sentinel_service' => Servers::SERVICE],
+            'default' => $settings + [
+                'sentinel_hosts' => self::SENTINEL_HOSTS,
+                'sentinel_service' => Servers::SERVICE,
+                'sentinel_check_interval' => 0,
+            ],
         ]);
         $app->forgetInstance('redis');
 

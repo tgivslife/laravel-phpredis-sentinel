@@ -17,6 +17,7 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MasterMovedException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
+use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
 use Throwable;
@@ -36,6 +37,9 @@ use Throwable;
  * Nothing is retried inside a transaction, pipeline or WATCH opened by hand: the retry would run on a new client,
  * outside it. The failure is raised as phpredis raised it, and the next operation rebuilds the client.
  * transaction() and pipeline() with a callback replay the whole callback instead.
+ *
+ * A master that was replaced goes on taking writes for a while, which are lost, so between operations the connection
+ * asks now and then whether the master has moved: see followMaster().
  *
  * @internal
  */
@@ -61,6 +65,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * What a blocking pop uses for a read timeout that has no limit, as headroom and as a slice's length, in seconds.
      */
     private const float NO_LIMIT_STANDIN_SECONDS = 2.0;
+
+    /**
+     * How long the old master has for each of the two replies asked of it when its client is left, in seconds.
+     */
+    private const float LEAVING_SECONDS = 0.1;
 
     /**
      * How the error replies begin that are retried, and that a server gives instead of running the command.
@@ -134,6 +143,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  LoggerInterface  $logger  Receives the warning when a scan restarts from the start cursor.
      * @param  bool  $named  Whether its clients get a name (CLIENT SETNAME), as `name` in the configuration they are
      *                       built from says.
+     * @param  (Closure(Redis): Redis)|null  $follow  Hands back the client in use, or one of the new master if the
+     *                                                master has moved; null to find out only from a failure.
      */
     public function __construct(
         $client,
@@ -142,6 +153,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         private readonly SentinelRetryPolicy $retryPolicy,
         private readonly LoggerInterface $logger,
         private readonly bool $named = false,
+        private readonly ?Closure $follow = null,
     ) {
         parent::__construct($client, $connector, $config);
 
@@ -777,7 +789,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * Under a deadline, every attempt, the first included, runs with the read timeout cut to what is left.
      * A blocking pop's attempts run with their wait plus headroom instead, the deadline moved later by the wait.
      * A stale client rebuilt on the way in that spent the deadline doing so ends the operation before the command runs.
-     * Before any of it, a pipeline handed back open and since sent is looked at: see reclaimHandedOut().
+     * Before any of it, a pipeline handed back open and since sent is looked at, and the master followed if it has
+     * moved: see reclaimHandedOut() and followMaster().
      *
      * An attempt that starts inside a transaction, pipeline or WATCH opened by hand is not retried, nor is one that
      * fails because phpredis lost a WATCH with the connection. The client is abandoned and the failure raised as it
@@ -810,6 +823,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         ?float $wait = null,
     ): mixed {
         $this->reclaimHandedOut();
+        $this->followMaster();
 
         $startedOn = $this->client;
         $failedOn = null;
@@ -1095,6 +1109,64 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         return null;
+    }
+
+    /**
+     * Move to the new master if the master has moved, which the old one does not tell its clients for a while.
+     *
+     * Not inside a transaction, pipeline or WATCH opened by hand, nor in a subscription's callback, all of which belong
+     * to the client. Nor with the retries suppressed, which is to see Redis as it is, or on a client to be rebuilt
+     * anyway.
+     *
+     * @throws RedisException When the old client had a WATCH the connection did not see: see leave().
+     */
+    private function followMaster(): void
+    {
+        if ($this->follow === null || $this->clientIsStale || $this->subscription !== null
+            || RetrySuppression::active() || $this->openedByHand()) {
+            return;
+        }
+
+        $old = $this->client;
+        $client = ($this->follow)($old);
+
+        if ($client === $old) {
+            return;
+        }
+
+        $this->replaceClient($client);
+        $this->logger->info(sprintf(
+            'Redis sentinel connection [%s]: the master has moved, continuing on %s:%d',
+            $this->getName() ?? 'unknown',
+            $client->getHost(),
+            $client->getPort(),
+        ));
+
+        self::leave($old);
+    }
+
+    /**
+     * Leave a client for one of the new master, raising phpredis's own error if a WATCH was lost with it.
+     *
+     * phpredis knows of a WATCH sent on the client itself, which the connection does not see, but tells only once it
+     * finds the socket closed. So the server is asked to close it, and given a moment to.
+     *
+     * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     *
+     * @throws RedisException When the client had a WATCH.
+     */
+    private static function leave($client): void
+    {
+        try {
+            $client->setOption(Redis::OPT_READ_TIMEOUT, self::LEAVING_SECONDS);
+            $client->rawCommand('QUIT');
+            usleep(1000);
+            $client->ping();
+        } catch (Throwable $exception) {
+            if (self::lostWatch($exception)) {
+                throw $exception;
+            }
+        }
     }
 
     /**

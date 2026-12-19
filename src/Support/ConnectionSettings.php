@@ -11,8 +11,8 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
  * `sentinel_` keys are the package's, and refuses one wherever the package does not read it.
  *
  * A scalar is cast as PHP casts it, unless the reader states a stricter rule; anything else is refused, naming the setting.
- * Socket waits are seconds and may be fractional, as phpredis takes them; the recovery budget is whole milliseconds,
- * as phpredis's `retry_interval` and Sentinel's own timing settings are.
+ * Socket waits are seconds and may be fractional, as phpredis takes them; the recovery budget and the check interval
+ * are whole milliseconds, as phpredis's `retry_interval` and Sentinel's own timing settings are.
  *
  * @internal
  */
@@ -39,6 +39,7 @@ final class ConnectionSettings
         'sentinel_username',
         'sentinel_password',
         'sentinel_timeout',
+        'sentinel_check_interval',
         'sentinel_scheme',
         'sentinel_context',
     ];

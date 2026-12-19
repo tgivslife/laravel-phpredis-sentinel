@@ -123,6 +123,35 @@ final class SubscriptionHandlerTest extends TestCase
         $this->assertSame(1, $this->rediscoveries);
     }
 
+    /**
+     * The subscription belongs to its client, so a command of the handler's does not move the connection off it.
+     */
+    public function test_the_connection_does_not_ask_whether_the_master_has_moved_while_the_handler_runs(): void
+    {
+        $asked = 0;
+        $connection = new PhpRedisSentinelConnection(
+            $this->client(),
+            null,
+            [],
+            new SentinelRetryPolicy($this->logger, 3, 0, 0, clock: new FakeClock),
+            $this->logger,
+            follow: static function (object $client) use (&$asked): object {
+                $asked++;
+
+                return $client;
+            },
+        );
+
+        $connection->subscribe('news', static function () use ($connection): void {
+            $connection->ping('in the handler');
+            $connection->unsubscribe('news');
+        });
+        $this->assertSame(1, $asked, 'before it subscribed');
+
+        $connection->ping('after it');
+        $this->assertSame(2, $asked);
+    }
+
     public function test_an_exception_thrown_after_unsubscribing_is_raised(): void
     {
         $connection = $this->connection($this->client(), $this->client());
