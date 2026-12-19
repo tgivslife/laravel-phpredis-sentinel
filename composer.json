@@ -66,6 +66,7 @@
             "docker compose --file docker/compose.yaml run --rm --build --no-deps php vendor/bin/phpunit @additional_args"
         ],
         "test:integration": "@test:linux --testsuite=Integration",
+        "test:horizon": "@test:linux --testsuite=Horizon",
         "test": [
             "@composer validate --strict",
             "@lint:check",

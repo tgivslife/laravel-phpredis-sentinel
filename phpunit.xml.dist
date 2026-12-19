@@ -25,6 +25,9 @@
         <testsuite name="Integration">
             <directory suffix="Test.php">tests/Integration</directory>
         </testsuite>
+        <testsuite name="Horizon">
+            <directory suffix="Test.php">tests/Horizon</directory>
+        </testsuite>
         <testsuite name="Fingerprint">
             <directory suffix="Test.php">tests/Fingerprint</directory>
         </testsuite>
