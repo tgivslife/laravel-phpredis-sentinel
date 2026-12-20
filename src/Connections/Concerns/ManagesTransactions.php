@@ -20,6 +20,9 @@ trait ManagesTransactions
 {
     /**
      * Whether the client's socket carries a WATCH sent through the connection. phpredis's mode does not show it.
+     *
+     * A transaction queued on phpredis directly, in a pipeline() callback say, is not seen: the WATCH it ends still
+     * counts, holding back the retries of later commands until the connection sees one end.
      */
     private bool $watching = false;
 
@@ -256,6 +259,109 @@ trait ManagesTransactions
         } catch (Throwable $exception) {
             throw self::failedOn($opened, $exception) ? $exception : new UnretriedFailure($exception);
         }
+    }
+
+    /**
+     * Run a WATCH, which counts as soon as it is queued in a pipeline, since the server runs it with the pipeline. One
+     * queued in a transaction, which Redis refuses, counts too, until the transaction ends.
+     *
+     * @param  array<array-key, mixed>  $parameters
+     */
+    private function startWatch(string $method, array $parameters): mixed
+    {
+        $result = $this->dispatch($method, $parameters);
+
+        if ($result !== false) {
+            // Not one an EXEC queued before it ends.
+            $this->watching = true;
+            $this->watchEndsWithPipeline = false;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Run an UNWATCH.
+     *
+     * @param  array<array-key, mixed>  $parameters
+     */
+    private function endWatch(string $method, array $parameters): mixed
+    {
+        $result = $this->dispatch($method, $parameters);
+
+        $this->watching = false;
+
+        return $result;
+    }
+
+    /**
+     * Run the EXEC or DISCARD of a transaction opened by hand, which ends a WATCH whatever its reply, even when raised.
+     *
+     * @param  array<array-key, mixed>  $parameters
+     */
+    private function endTransaction(string $method, array $parameters): mixed
+    {
+        try {
+            return $this->dispatch($method, $parameters);
+        } finally {
+            $this->watching = false;
+        }
+    }
+
+    /**
+     * Run an EXEC in a pipeline opened by hand: the pipeline's own, which sends it, or that of a transaction inside it,
+     * which is only queued, and ends a WATCH once the pipeline is sent.
+     *
+     * One that sends it and fails, or answers false, may leave replies unread: see giveUpOutOfStep(). Raised, it leaves
+     * the socket closed or lost, which ends a WATCH too, as openedByHand() finds. Laravel's command events are
+     * dispatched before that, so a listener that runs a command on this connection would read those replies, unless the
+     * pipeline came from pipeline(), whose client every operation checks first: see reclaimHandedOut().
+     *
+     * @param  array<array-key, mixed>  $parameters
+     */
+    private function sendPipeline(string $method, array $parameters): mixed
+    {
+        $client = $this->client;
+
+        try {
+            $result = $this->dispatch($method, $parameters);
+        } catch (Throwable $exception) {
+            $this->giveUpOutOfStep($client);
+
+            throw $exception;
+        }
+
+        // Only queued: phpredis hands back the client.
+        if ($result === $client) {
+            $this->watchEndsWithPipeline = true;
+
+            return $result;
+        }
+
+        $this->handedOut = null;
+
+        if ($result === false) {
+            $this->giveUpOutOfStep($client);
+        }
+
+        $this->watching = $this->watching && ! $this->watchEndsWithPipeline;
+        $this->watchEndsWithPipeline = false;
+
+        return $result;
+    }
+
+    /**
+     * Run the DISCARD of a pipeline opened by hand, which drops a transaction's EXEC queued in it.
+     *
+     * @param  array<array-key, mixed>  $parameters
+     */
+    private function dropPipeline(string $method, array $parameters): mixed
+    {
+        $result = $this->dispatch($method, $parameters);
+
+        $this->watchEndsWithPipeline = false;
+
+        return $result;
     }
 
     /**

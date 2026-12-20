@@ -149,13 +149,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * The connector, kept with its real signature: Laravel's `$connector` property is documented as a bare callable.
      *
-     * @var (Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis)|null
+     * @var Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis
      */
-    private readonly ?Closure $rediscover;
+    private readonly Closure $rediscover;
 
     /**
      * The connector takes a refresh flag, `true` forcing a fresh discovery, and the deadline that clamps its waits.
-     * Given the client in use, it hands that back if its node is still the master.
+     * Given the client in use, it hands that back if its node is still the master. Laravel allows none, and then the
+     * client given here is kept.
      *
      * @param  Redis  $client  The connected phpredis client.
      * @param  (callable(bool=, ?RecoveryDeadline=, ?Redis=): Redis)|null  $connector  Builds a client.
@@ -178,7 +179,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     ) {
         parent::__construct($client, $connector, $config);
 
-        $this->rediscover = $connector === null ? null : Closure::fromCallable($connector);
+        $this->rediscover = Closure::fromCallable($connector ?? fn () => $this->client);
     }
 
     /**
@@ -187,18 +188,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * The package's own, not Laravel's, whose loop rebuilds the client from the cached address and retries there, which
      * would charge extra connects to the deadline without ever rediscovering the master.
      *
-     * Keeps track of WATCH: UNWATCH ends it, and so do a transaction's EXEC, whatever its reply, and DISCARD, but not
-     * a pipeline's, and so does a closed socket, which each attempt checks for. A transaction's EXEC queued in a
-     * pipeline opened by hand ends it when the pipeline is sent, unless a WATCH was queued after it.
-     * A WATCH queued in a pipeline counts as soon as it is queued, since the server runs it with the pipeline. One
-     * queued in a transaction, which Redis refuses, counts too, until the transaction ends. A transaction queued on
-     * phpredis directly, in a pipeline() callback say, is not seen: the WATCH it ends still counts, holding back the
-     * retries of later commands until the connection sees one end.
-     *
-     * The EXEC of a pipeline opened by hand that fails, or answers false, may leave replies unread: see
-     * giveUpOutOfStep(). Laravel's command events are dispatched before that, so a listener that runs a command on
-     * this connection would read them, unless the pipeline came from pipeline(), whose client every operation checks
-     * first: see reclaimHandedOut().
+     * Keeps track of a WATCH, and of what ends it.
      *
      * @param  string  $method
      * @param  array<array-key, mixed>  $parameters
@@ -208,53 +198,15 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     {
         $name = strtolower($method);
         $mode = in_array($name, ['exec', 'discard'], true) && ! $this->clientIsStale ? $this->client->getMode() : Redis::ATOMIC;
-        $endsTransaction = $mode === Redis::MULTI;
-        $sendsPipeline = $name === 'exec' && $mode === Redis::PIPELINE;
-        $client = $this->client;
 
-        try {
-            $result = $this->dispatch($method, $parameters);
-        } catch (Throwable $exception) {
-            if ($sendsPipeline) {
-                $this->giveUpOutOfStep($client);
-            }
-
-            // A transaction's EXEC or DISCARD ends a WATCH even when raised. A pipeline's leaves the socket closed or
-            // lost, which ends it too, as openedByHand() finds.
-            if ($endsTransaction) {
-                $this->watching = false;
-            }
-
-            throw $exception;
-        }
-
-        // Inside a pipeline, a transaction's EXEC is only queued, and phpredis hands back the client.
-        $queued = $sendsPipeline && $result === $client;
-
-        if ($sendsPipeline && ! $queued) {
-            $this->handedOut = null;
-
-            if ($result === false) {
-                $this->giveUpOutOfStep($client);
-            }
-        }
-
-        if ($name === 'watch' && $result !== false) {
-            // Not one an EXEC queued before it ends.
-            $this->watching = true;
-            $this->watchEndsWithPipeline = false;
-        } elseif ($queued) {
-            $this->watchEndsWithPipeline = true;
-        } elseif ($name === 'unwatch' || $endsTransaction || ($sendsPipeline && $this->watchEndsWithPipeline)) {
-            $this->watching = false;
-        }
-
-        if ($mode === Redis::PIPELINE && ! $queued) {
-            // Sent or dropped, the pipeline has no EXEC left.
-            $this->watchEndsWithPipeline = false;
-        }
-
-        return $result;
+        return match (true) {
+            $mode === Redis::MULTI => $this->endTransaction($method, $parameters),
+            $mode === Redis::PIPELINE && $name === 'exec' => $this->sendPipeline($method, $parameters),
+            $mode === Redis::PIPELINE => $this->dropPipeline($method, $parameters),
+            $name === 'watch' => $this->startWatch($method, $parameters),
+            $name === 'unwatch' => $this->endWatch($method, $parameters),
+            default => $this->dispatch($method, $parameters),
+        };
     }
 
     /**
@@ -434,14 +386,102 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run the operation, rediscovering the master and retrying on failover-class errors.
      *
-     * Under a deadline, every attempt, the first included, runs with the read timeout cut to what is left.
-     * A blocking pop's attempts run with their wait plus headroom instead, the deadline moved later by the wait.
-     * A stale client rebuilt on the way in that spent the deadline doing so ends the operation before the command runs.
      * Before any of it, a pipeline handed back open and since sent is looked at, and the master followed if it has
      * moved: see reclaimHandedOut() and followMaster().
      *
-     * An attempt that starts inside a transaction, pipeline or WATCH opened by hand is not retried, nor is one that
-     * fails because phpredis lost a WATCH with the connection. The client is abandoned and the failure raised as it
+     * @template TResult
+     *
+     * @param  callable(?RecoveryDeadline): TResult  $callback  The client operation.
+     * @param  string|null  $name  The operation's name: see {@see Operation}, also for `$wait` and `$repeatable`.
+     * @param  SentinelRetryPolicy|null  $policy  Overrides the connection's budget, for blocking operations.
+     * @return TResult
+     *
+     * @throws SentinelFailoverException When the retry budget is spent, or the operation may have run and must not be
+     *                                   repeated (the last failure as previous, if any).
+     * @throws Throwable When the error is not failover-class, or not retried (propagated untouched).
+     */
+    private function retryOnFailure(
+        callable $callback,
+        ?string $name = null,
+        ?SentinelRetryPolicy $policy = null,
+        ?float $wait = null,
+        bool $repeatable = false,
+    ): mixed {
+        $this->reclaimHandedOut();
+        $this->followMaster();
+
+        $startedOn = $this->client;
+        $operation = new Operation($name, $wait, $repeatable);
+
+        try {
+            return ($policy ?? $this->retryPolicy)->run(
+                fn (?RecoveryDeadline $deadline) => $this->attempt($operation, $callback, $deadline),
+                $this->refreshClient(...),
+                sprintf('connection [%s]', $this->getName() ?? 'unknown'),
+                max(0, (int) ceil(($wait ?? 0) * 1000)),
+                $name === null ? null : $operation->outcome(...),
+            );
+        } catch (UnretriedFailure $unretried) {
+            throw $unretried->failure;
+        } catch (SentinelFailoverException $exception) {
+            // Flag for a lazy rebuild, since rebuilding now would spend time the deadline refused;
+            // a client rebuilt in this operation that nothing has failed on is kept.
+            $this->clientIsStale = $this->client === $startedOn || $this->client === $operation->failedOn;
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * Run one attempt of an operation, and raise its failure as the retry loop is to take it: see failureToRaise().
+     *
+     * Under a deadline, every attempt, the first included, runs with the read timeout cut to what is left.
+     * A blocking pop's attempts run with their wait plus headroom instead, the deadline moved later by the wait.
+     * A stale client rebuilt on the way in that spent the deadline doing so ends the operation before the command runs.
+     *
+     * @template TResult
+     *
+     * @param  callable(?RecoveryDeadline): TResult  $callback
+     * @return TResult
+     *
+     * @throws Throwable When the attempt fails.
+     */
+    private function attempt(Operation $operation, callable $callback, ?RecoveryDeadline $deadline): mixed
+    {
+        // Until the client is ready, nothing is sent.
+        $operation->mayHaveRun = false;
+
+        $readTimeout = $this->startAttempt($deadline, $operation->wait);
+        $client = $this->client;
+        $openedByHand = $this->openedByHand();
+        $bytesBefore = self::transferredBytes($client);
+
+        if ($operation->name === 'transaction') {
+            $this->sentBeforeExec = null;
+        }
+
+        $attempt = static fn () => $callback($deadline);
+
+        try {
+            return $readTimeout === null
+                ? $this->withReadTimeoutWithin($deadline, $attempt)
+                : $this->withReadTimeout($readTimeout, $attempt);
+        } catch (Throwable $failure) {
+            $operation->failedOn = $client;
+            $operation->mayHaveRun = $this->mayHaveRun($client, $failure, $operation->name, $bytesBefore);
+
+            $this->giveUpIfUnanswered($client, $failure);
+
+            throw $this->failureToRaise($client, $operation, $failure, $openedByHand, $deadline);
+        }
+    }
+
+    /**
+     * The failure of an attempt as the retry loop is to take it: as it came, which the loop judges, or one that tells
+     * the loop to retry it, to let it through, or to end.
+     *
+     * An attempt that started inside a transaction, pipeline or WATCH opened by hand is not retried, nor is one that
+     * failed because phpredis lost a WATCH with the connection. The client is abandoned and the failure raised as it
      * came. transaction()'s own MULTI gives its failures the lost-WATCH message too, so that check is left to the
      * opening of the transaction there, and the rest of the transaction is replayed.
      *
@@ -455,103 +495,31 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * An operation that may have run, and does harm twice, is sent again `command_retries` times, 0 by default, as by
      * Laravel's command(), which reads the same setting. Then it is raised, for the caller to decide.
      *
-     * @template TResult
-     *
-     * @param  callable(?RecoveryDeadline): TResult  $callback  The client operation.
-     * @param  string|null  $operation  The command, `pipeline` or `transaction`, the last opening a MULTI of its own;
-     *                                  null for a subscription, which a retry does not repeat.
-     * @param  SentinelRetryPolicy|null  $policy  Overrides the connection's budget, for blocking operations.
-     * @param  float|null  $wait  A blocking pop's timeout in seconds; null for everything else.
-     * @param  bool  $repeatable  Whether the operation does no harm twice, so that one that may have run is repeated.
-     * @return TResult
-     *
-     * @throws SentinelFailoverException When the retry budget is spent, or the operation may have run and must not be
-     *                                   repeated (the last failure as previous, if any).
-     * @throws Throwable When the error is not failover-class, or not retried (propagated untouched).
+     * @param  Redis  $client  The client it failed on; untyped, as Laravel's `$client` property is.
      */
-    private function retryOnFailure(
-        callable $callback,
-        ?string $operation = null,
-        ?SentinelRetryPolicy $policy = null,
-        ?float $wait = null,
-        bool $repeatable = false,
-    ): mixed {
-        $this->reclaimHandedOut();
-        $this->followMaster();
+    private function failureToRaise($client, Operation $operation, Throwable $failure, bool $openedByHand, ?RecoveryDeadline $deadline): Throwable
+    {
+        $exception = $this->asMasterMoved($client, $failure, $deadline) ?? $failure;
+        $retryable = $this->retryPolicy->isRetryable($exception);
 
-        $startedOn = $this->client;
-        $failedOn = null;
-        /** @var bool $mayHaveRun */
-        $mayHaveRun = false;
-        $repeats = 0;
+        if ($retryable && ($openedByHand || ($operation->name !== 'transaction' && self::lostWatch($exception)))) {
+            $this->abandonClient();
 
-        try {
-            return ($policy ?? $this->retryPolicy)->run(
-                function (?RecoveryDeadline $deadline) use ($callback, $operation, $wait, $repeatable, &$failedOn, &$mayHaveRun, &$repeats) {
-                    // Until the client is ready, nothing is sent.
-                    $mayHaveRun = false;
-
-                    $readTimeout = $this->startAttempt($deadline, $wait);
-                    $client = $this->client;
-                    $openedByHand = $this->openedByHand();
-                    $opensTransaction = $operation === 'transaction';
-                    $bytesBefore = self::transferredBytes($client);
-
-                    if ($opensTransaction) {
-                        $this->sentBeforeExec = null;
-                    }
-
-                    $attempt = static fn () => $callback($deadline);
-
-                    try {
-                        return $readTimeout === null
-                            ? $this->withReadTimeoutWithin($deadline, $attempt)
-                            : $this->withReadTimeout($readTimeout, $attempt);
-                    } catch (Throwable $failure) {
-                        $failedOn = $client;
-                        $mayHaveRun = $this->mayHaveRun($client, $failure, $operation, $bytesBefore);
-
-                        $this->giveUpIfUnanswered($client, $failure);
-
-                        $exception = $this->asMasterMoved($client, $failure, $deadline) ?? $failure;
-
-                        if (($openedByHand || (! $opensTransaction && self::lostWatch($exception)))
-                            && $this->retryPolicy->isRetryable($exception)) {
-                            $this->abandonClient();
-
-                            throw new UnretriedFailure($failure);
-                        }
-
-                        // Opened by hand: transaction() discards its own before the failure gets here.
-                        if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
-                            self::bestEffort(fn () => $client->discard());
-                            $this->watching = false;
-                        }
-
-                        if ($mayHaveRun && ! $repeatable && $this->retryPolicy->isRetryable($exception)
-                            && $repeats++ >= ConnectionSettings::commandRetries($this->config)) {
-                            throw new MayHaveRunException((string) $operation, $failure);
-                        }
-
-                        throw $exception;
-                    }
-                },
-                $this->refreshClient(...),
-                sprintf('connection [%s]', $this->getName() ?? 'unknown'),
-                max(0, (int) ceil(($wait ?? 0) * 1000)),
-                $operation === null ? null : function () use ($operation, &$mayHaveRun): string {
-                    return $operation.($mayHaveRun ? ' may have run' : ' did not run');
-                },
-            );
-        } catch (UnretriedFailure $unretried) {
-            throw $unretried->failure;
-        } catch (SentinelFailoverException $exception) {
-            // Flag for a lazy rebuild, since rebuilding now would spend time the deadline refused;
-            // a client rebuilt in this operation that nothing has failed on is kept.
-            $this->clientIsStale = $this->client === $startedOn || $this->client === $failedOn;
-
-            throw $exception;
+            return new UnretriedFailure($failure);
         }
+
+        // Opened by hand: transaction() discards its own before the failure gets here.
+        if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
+            self::bestEffort(fn () => $client->discard());
+            $this->watching = false;
+        }
+
+        if ($retryable && $operation->mayHaveRun && ! $operation->repeatable
+            && $operation->unclearAttempts++ >= ConnectionSettings::commandRetries($this->config)) {
+            return new MayHaveRunException((string) $operation->name, $failure);
+        }
+
+        return $exception;
     }
 
     /**
@@ -647,8 +615,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     private function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline): ?MasterMovedException
     {
-        if ($this->rediscover === null || ! $failure instanceof RedisException
-            || $failure instanceof MasterMovedException || ! str_starts_with($failure->getMessage(), 'NOREPLICAS')) {
+        if (! $failure instanceof RedisException || $failure instanceof MasterMovedException
+            || ! str_starts_with($failure->getMessage(), 'NOREPLICAS')) {
             return null;
         }
 
@@ -739,12 +707,6 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             return null;
         }
 
-        if ($this->rediscover === null) {
-            $this->clientIsStale = false;
-
-            return null;
-        }
-
         try {
             $this->replaceClient(($this->rediscover)(true, $deadline));
         } catch (SentinelDiscoveryException $exception) {
@@ -768,10 +730,6 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     private function refreshClient(?RecoveryDeadline $deadline = null): ?string
     {
-        if ($this->rediscover === null) {
-            return null;
-        }
-
         try {
             $this->replaceClient(($this->rediscover)(true, $deadline));
         } catch (Throwable $exception) {

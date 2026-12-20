@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Connections\Concerns;
 
 use Closure;
+use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\Subscription;
 use Tgi\LaravelPhpRedisSentinel\Connections\UnretriedFailure;
@@ -23,7 +24,7 @@ trait ManagesSubscriptions
     private ?Subscription $subscription = null;
 
     /**
-     * The subscription whose channels phpredis may still have on the client, or null for none: see runSubscription().
+     * The subscription whose channels phpredis may still have on the client, or null for none: see receiveMessages().
      */
     private ?Subscription $unfinished = null;
 
@@ -31,7 +32,7 @@ trait ManagesSubscriptions
      * {@inheritdoc}
      *
      * The callback ends it with unsubscribe(). An exception in the callback ends it too, and is raised: see
-     * runSubscription().
+     * receiveMessages().
      *
      * @param  array<array-key, string>|string  $channels
      */
@@ -45,7 +46,7 @@ trait ManagesSubscriptions
      * {@inheritdoc}
      *
      * The callback ends it with punsubscribe(). An exception in the callback ends it too, and is raised: see
-     * runSubscription().
+     * receiveMessages().
      *
      * @param  array<array-key, string>|string  $channels
      */
@@ -81,26 +82,6 @@ trait ManagesSubscriptions
     /**
      * Run a subscription through the retry loop until it ends, and raise what its callback throws.
      *
-     * phpredis reads on after the callback throws, runs it no more, and does not let the exception out. So the
-     * exception is kept and the client closed, which ends the subscription at once, with an error of phpredis's own.
-     * An UNSUBSCRIBE would take a message already on its way for its reply, and leave the rest to later commands.
-     *
-     * phpredis keeps the channels of a subscription that failed, and while it has any, subscribing only adds to them
-     * and returns at once, as if it had ended. So a client that is still in use, no sentinel having answered say, is
-     * first unsubscribed from them.
-     *
-     * The same goes for a callback that unsubscribes phpredis itself, on client(), while more messages are on their
-     * way: the subscription ends with replies unread, and maybe with a channel left. A PING finds them, and the client
-     * is closed.
-     *
-     * A callback that leaves every channel with unsubscribe() ends the subscription as an exception does, with nothing
-     * to raise. The client is closed once more after it, as a command of its own has reconnected it, and phpredis
-     * would read on there for good. Nothing is retried from then on, as there is no channel to subscribe to again.
-     *
-     * A subscription Redis refuses, for want of a permission say, phpredis answers with false, which Laravel drops.
-     * Only the callback can end one, so if it never ran, the last error reply is the refusal, and is raised. Without
-     * one, nothing was sent, or the subscription was queued in a transaction opened by hand, as a PING would be.
-     *
      * @param  Closure  $callback  Takes a message and its channel.
      *
      * @throws RedisException When Redis refuses the subscription.
@@ -110,62 +91,104 @@ trait ManagesSubscriptions
         $outer = $this->subscription;
 
         $this->retryOnFailure(function () use ($subscription, $callback, $outer): void {
-            $this->unfinished?->clear();
-            $this->unfinished = null;
-
-            $client = $this->client;
-            $client->clearLastError();
-            /** @var bool $handled */
-            $handled = false;
-            /** @var Throwable|null $failure */
-            $failure = null;
-
-            $handler = function (mixed $message, string $channel) use ($subscription, $client, $callback, &$handled, &$failure): void {
-                $handled = true;
-
-                try {
-                    $callback($message, $channel);
-                } catch (Throwable $exception) {
-                    $failure = ! $subscription->ended() && self::failedOn($client, $exception)
-                        ? $exception
-                        : new UnretriedFailure($exception);
-                }
-
-                if ($failure !== null || $subscription->ended()) {
-                    $this->giveUpOutOfStep($client);
-                }
-            };
-
             $this->subscription = $subscription;
 
             try {
-                $this->withoutReadTimeout(fn () => $subscription->run($client, $handler));
-            } catch (Throwable $exception) {
-                $this->leaveUnfinished($subscription);
-
-                if ($failure === null && $subscription->ended()) {
-                    return;
-                }
-
-                throw $failure ?? $exception;
+                $this->receiveMessages($subscription, $callback);
             } finally {
                 $this->subscription = $outer;
             }
-
-            // The callback unsubscribed before it threw.
-            if ($failure !== null) {
-                throw $failure;
-            }
-
-            if (! $handled && ($refusal = $client->getLastError()) !== null) {
-                throw new RedisException($refusal);
-            }
-
-            if ($handled && $client->isConnected() && ! self::answersPing($client)) {
-                $this->giveUpOutOfStep($client);
-                $this->leaveUnfinished($subscription);
-            }
         }, policy: $this->retryPolicy->forBlockingOperations(), repeatable: true);
+    }
+
+    /**
+     * Subscribe the client, and run the callback for each message until the subscription ends.
+     *
+     * phpredis reads on after the callback throws, runs it no more, and does not let the exception out. So the
+     * exception is kept and the client closed, which ends the subscription at once, with an error of phpredis's own.
+     * An UNSUBSCRIBE would take a message already on its way for its reply, and leave the rest to later commands.
+     *
+     * A callback that leaves every channel with unsubscribe() ends the subscription as an exception does, with nothing
+     * to raise. The client is closed once more after it, as a command of its own has reconnected it, and phpredis
+     * would read on there for good. Nothing is retried from then on, as there is no channel to subscribe to again.
+     *
+     * phpredis keeps the channels of a subscription that failed, and while it has any, subscribing only adds to them
+     * and returns at once, as if it had ended. So a client that is still in use, no sentinel having answered say, is
+     * first unsubscribed from them.
+     *
+     * @throws Throwable When the subscription fails, or its callback throws.
+     */
+    private function receiveMessages(Subscription $subscription, Closure $callback): void
+    {
+        $this->unfinished?->clear();
+        $this->unfinished = null;
+
+        $client = $this->client;
+        $client->clearLastError();
+        /** @var bool $handled */
+        $handled = false;
+        /** @var Throwable|null $failure */
+        $failure = null;
+
+        $handler = function (mixed $message, string $channel) use ($subscription, $client, $callback, &$handled, &$failure): void {
+            $handled = true;
+
+            try {
+                $callback($message, $channel);
+            } catch (Throwable $exception) {
+                $failure = ! $subscription->ended() && self::failedOn($client, $exception) ? $exception : new UnretriedFailure($exception);
+            }
+
+            if ($failure !== null || $subscription->ended()) {
+                $this->giveUpOutOfStep($client);
+            }
+        };
+
+        try {
+            $this->withoutReadTimeout(fn () => $subscription->run($client, $handler));
+        } catch (Throwable $exception) {
+            $this->leaveUnfinished($subscription);
+
+            if ($failure === null && $subscription->ended()) {
+                return;
+            }
+
+            throw $failure ?? $exception;
+        }
+
+        // The callback unsubscribed before it threw.
+        if ($failure !== null) {
+            throw $failure;
+        }
+
+        $this->checkHowItEnded($subscription, $client, $handled);
+    }
+
+    /**
+     * Find out whether Redis refused a subscription that phpredis says has ended, or it left replies unread.
+     *
+     * A subscription Redis refuses, for want of a permission say, phpredis answers with false, which Laravel drops.
+     * Only the callback can end one, so if it never ran, the last error reply is the refusal, and is raised. Without
+     * one, nothing was sent, or the subscription was queued in a transaction opened by hand, as a PING would be.
+     *
+     * A callback that unsubscribes phpredis itself, on client(), while more messages are on their way, ends the
+     * subscription with replies unread, and maybe with a channel left. A PING finds them, and the client is closed.
+     *
+     * @param  Redis  $client  The client it ran on; untyped, as Laravel's `$client` property is.
+     * @param  bool  $handled  Whether the callback has run.
+     *
+     * @throws RedisException When Redis refused the subscription.
+     */
+    private function checkHowItEnded(Subscription $subscription, $client, bool $handled): void
+    {
+        if (! $handled && ($refusal = $client->getLastError()) !== null) {
+            throw new RedisException($refusal);
+        }
+
+        if ($handled && $client->isConnected() && ! self::answersPing($client)) {
+            $this->giveUpOutOfStep($client);
+            $this->leaveUnfinished($subscription);
+        }
     }
 
     /**
@@ -199,7 +222,7 @@ trait ManagesSubscriptions
     }
 
     /**
-     * Note that phpredis may still have the subscription's channels, for the next one to clear: see runSubscription().
+     * Note that phpredis may still have the subscription's channels, for the next one to clear: see receiveMessages().
      *
      * Not on a client the callback's own commands have put in its place, nor over a subscription the callback has
      * started since.
