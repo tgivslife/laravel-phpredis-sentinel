@@ -124,7 +124,8 @@ final class MasterCheckTest extends IntegrationTestCase
         Servers::pause(Servers::SENTINELS[0]);
         usleep(110_000);
 
-        $this->assertGreaterThanOrEqual(0.2, $this->seconds(fn () => $connection->set('k', 'v')));
+        // The timeout is the most a check takes, and PHP rounds what is left of it down to whole milliseconds.
+        $this->assertGreaterThan(0.19, $this->seconds(fn () => $connection->set('k', 'v')));
 
         $slowest = 0.0;
 
