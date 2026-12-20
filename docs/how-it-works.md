@@ -1,6 +1,6 @@
 # How it works
 
-This page explains why the package behaves as it does, for anyone who changes it or wonders about a behaviour. You don't need it to use the package.
+This page explains why the package behaves as it does, for anyone who changes it or wonders about a behaviour. You don't need it to use the package: the [README](../README.md) says how to do that, and [Failovers: what to expect](failovers.md) what your application sees.
 
 - [Choosing the connector](#choosing-the-connector)
 - [Opening a connection](#opening-a-connection)

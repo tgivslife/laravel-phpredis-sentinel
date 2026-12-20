@@ -1,0 +1,115 @@
+# Failovers: what to expect
+
+This page describes what your application sees while the master changes, and what the package can't do for it. The measurements come from a setup with one master, two replicas and three sentinels, on Redis 7.4, with `down-after-milliseconds 5000`.
+
+- [A planned failover](#a-planned-failover)
+- [A crash](#a-crash)
+- [A master that hangs](#a-master-that-hangs)
+- [Workers that miss a signal](#workers-that-miss-a-signal)
+- [Blocking pops, streams and subscriptions](#blocking-pops-streams-and-subscriptions)
+- [Scans](#scans)
+- [Transactions, pipelines and WATCH](#transactions-pipelines-and-watch)
+- [Time limits](#time-limits)
+- [Persistent connections](#persistent-connections)
+- [Not supported](#not-supported)
+
+## A planned failover
+
+You start one with `SENTINEL FAILOVER`, for example to update a server. Redis then keeps the old master writable for about 11 seconds. It accepts your commands, and drops what they wrote once it has become a replica.
+
+So an open connection asks the sentinels every `sentinel_check_interval`, a second by default, and moves as soon as more than half of them name the new master. In a test with one connection that wrote every 5 ms:
+
+| | With the check | Without it |
+| --- | --- | --- |
+| The connection moved after | 1.6 to 1.8 s | about 12 s |
+| Writes lost | about 200 | about 2,100 |
+| Commands that failed | 0 | 0 |
+
+A shorter interval helps little, because the sentinels themselves can take more than a second to agree.
+
+Until it moves, a connection also **reads** from the old master. It can see a value that the new master no longer has, and miss one that only the new master has. Code that reads a value and writes back a new one can carry the old state over.
+
+**Redis can refuse those writes instead of losing them.** With `min-replicas-to-write 1`, the old master refuses writes once its replicas have left. The package moves on if the sentinels name another master, and otherwise raises the `NOREPLICAS` error. The new master refuses writes too until a replica has synced, so in a test writes failed for 4.8 seconds.
+
+## A crash
+
+The sentinels wait `down-after-milliseconds` before they call a master down, and then elect a new one. With 5 seconds, that took about 6 seconds in all. Redis's default is 30 seconds.
+
+With the default retry settings, an operation gives up after about 2 seconds. So operations fail until the election is over, and work again after it. [Patient settings](../README.md#riding-out-a-crash) let a worker wait. Measured with Horizon and a steady stream of jobs:
+
+| What failed | Settings | Dispatches that failed | Longest pause between jobs |
+| --- | --- | --- | --- |
+| Planned failover | default | 0 of 247 | 3 s |
+| Crash of the master | default | 3 of 237 | 9 s |
+| Crash of the master | patient | 0 of 234 | 8 s |
+| No master for about 40 s | default | 16 of 66 | 54 s |
+| No master for about 45 s | patient | 3 of 53 | 115 s |
+
+No accepted job was lost in a crash or an outage, and none ran twice. In the planned failover, 10 jobs that the old master had accepted in its last second were lost.
+
+If no sentinel answers, an operation that needs a new connection fails at once: there is nobody to wait for.
+
+## A master that hangs
+
+A master that stops answering without closing its connections is the hardest case, because a command that was sent has usually run. In a test, a master was busy for 3 seconds, longer than the `read_timeout` of 2 seconds, while processes queued jobs and raised counters. The reply to 211 of those commands was lost, and all 211 had run.
+
+That is why such a write is raised by default. With `command_retries` it is sent again:
+
+| 100 interrupted operations of each kind | By default | With `command_retries: 1` |
+| --- | --- | --- |
+| Plain Laravel queue | 100 raised, 0 done twice | 0 raised, 100 done twice |
+| Counter (`INCR`) | 100 raised, 0 done twice | 0 raised, 100 done twice |
+| Horizon, 10 jobs a second | 100 raised, nothing queued | 0 raised, 0 done twice |
+| Horizon, jobs back to back | 86 raised | 0 raised, 10 done twice |
+
+Horizon does better because it first writes a record of the job, which is safe to repeat, and a hang usually catches that. Hence the advice to set `command_retries` for Horizon's connection, and not for counters.
+
+A hang shorter than `read_timeout` only makes the command slower.
+
+## Workers that miss a signal
+
+PHP 8.4.0 to 8.4.26 and 8.5.0 to 8.5.11 can drop a signal that arrives while a built-in function is about to throw, such as a Redis read that times out. A worker can then run past its job timeout, or ignore a request to stop. PHP 8.4.27 and 8.5.12 fix it, and 8.3 doesn't have it.
+
+## Blocking pops, streams and subscriptions
+
+- **Blocking pops** wait for as long as you ask, also when that is longer than `read_timeout` and `retry_deadline`.
+- **`XREAD` and `XREADGROUP`** don't get that treatment: keep their `BLOCK` shorter than `read_timeout`.
+- **Subscriptions** have no time limit. `retry_attempts` counts for each failover separately.
+- **In a planned failover,** a subscription, or a pop that is waiting, stays with the old master until that closes the connection, after about 11 seconds. Messages published on the new master before that are missed.
+
+## Scans
+
+A cursor only means something to the server that gave it. A scan page that is retried therefore starts again from the beginning, on any retry. No key is skipped, but keys you already have can come back, so don't count them.
+
+- **A loop that runs other commands between pages can skip keys.** If one of those commands moves the connection, the next page takes the old cursor to the new master. Laravel's `Cache::tags(...)->flush()` is such a loop: flush the tags again after a failover.
+- **A loop on a master that often stalls for longer than `read_timeout` may never finish,** as each stall starts it over. A larger `COUNT` makes the loop shorter.
+
+## Transactions, pipelines and WATCH
+
+- **With a callback,** `transaction()` and `pipeline()` are replayed whole. Keep other side effects out of the callback.
+- **Opened by hand,** they are never retried. Nothing of a transaction is applied, the error is raised, and the next command runs on the new master.
+- **A `WATCH`** is protected when you send it through the connection: nothing is retried until it has ended. One that you send on `client()` is only protected if the connection breaks, not if a reply times out.
+- **Let an error in a nested transaction through.** A transaction that fails inside a `pipeline()` discards the whole pipeline, as in Laravel. A callback that catches the error loses what it had queued before.
+- **`transaction()` can answer `false`** without an error if the master is demoted by hand, with `REPLICAOF`, between its commands and its `EXEC`. Plain Laravel does the same. In a failover run by the sentinels, the old master closes its connections instead, and the transaction is replayed.
+
+## Time limits
+
+`retry_deadline` bounds connecting, TLS and waiting for replies. Once it has passed, nothing new is started, but a wait that has begun can end a little later.
+
+It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup for as long as the system's resolver waits, often 10 seconds. The names in `sentinel_hosts` are looked up every time a sentinel is asked, so use IP addresses there, or a local caching resolver.
+
+A sentinel that hangs delays a command by `sentinel_timeout` at most, and is asked last from then on.
+
+## Persistent connections
+
+`persistent` works as in Laravel, with two things to know:
+
+- **Set `database` on every persistent connection.** phpredis pools the sockets, and one that another connection used comes with the database it had selected.
+- **Leave `redis.pconnect.pooling_enabled` on,** which is the default. Without the pool, connections with the same `persistent_id` share one socket, and closing it for one of them can crash PHP in another.
+
+## Not supported
+
+- **Reading from replicas.** Every command goes to the master.
+- **Octane with Swoole, and other servers that run several requests at once in one process.** Nothing is tested there, and `withoutRetries()` applies to the whole process.
+- **Other Redis clients.** There is no Predis version, and no fallback to it.
+- **Lowering `error_reporting` below Laravel's level.** phpredis reports some failed writes only as a PHP notice, which Laravel turns into an exception. Without notices, such a write answers `false`.

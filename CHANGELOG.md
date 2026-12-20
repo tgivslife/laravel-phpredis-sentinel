@@ -4,4 +4,14 @@ All notable changes to this package are documented in this file.
 
 ## Unreleased
 
-- Package scaffold.
+The first version, for PHP 8.3 to 8.5, Laravel 13.46 and later, and phpredis 6.3 and later.
+
+- A connection in `config/database.php` goes through Sentinel when it has `sentinel_hosts`. Other connections and Redis Clusters use Laravel's own connector.
+- Commands, scans, transactions, pipelines, blocking pops and subscriptions find the new master after a failover and carry on, within a limited number of retries and a deadline.
+- An open connection asks the sentinels every second whether the master has moved, so a planned failover loses fewer writes.
+- A write that may have run is raised as an error rather than sent again, unless `command_retries` allows it.
+- TLS and credentials for the sentinels, separate from those for the data nodes.
+- Misspelled and misplaced settings are refused.
+- `PhpRedisSentinel::withoutRetries()` turns the retries off for health checks.
+- `SentinelClientFactory` builds clients for the sentinels from a connection's settings.
+- Tested with Laravel Horizon 5.48 and later.
