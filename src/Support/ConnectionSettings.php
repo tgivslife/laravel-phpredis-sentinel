@@ -134,7 +134,7 @@ final class ConnectionSettings
                 '%s must be a whole number%s, 0 or more, %s given.',
                 $key,
                 $unit === '' ? '' : " of {$unit}",
-                is_scalar($value) ? var_export($value, true) : get_debug_type($value),
+                self::describe($value),
             ));
         }
 
@@ -309,7 +309,7 @@ final class ConnectionSettings
             throw new SentinelConfigurationException(sprintf(
                 '%s must be a positive number of seconds, %s given%s',
                 $key,
-                is_scalar($value) ? var_export($value, true) : get_debug_type($value),
+                self::describe($value),
                 $key === 'read_timeout' && $seconds !== null && $seconds < 0
                     ? '; subscribe() and psubscribe() already wait without a limit.'
                     : '.',
@@ -317,5 +317,13 @@ final class ConnectionSettings
         }
 
         return $seconds;
+    }
+
+    /**
+     * A refused value for the message: as PHP code when it is a scalar, otherwise only its type.
+     */
+    private static function describe(mixed $value): string
+    {
+        return is_scalar($value) ? var_export($value, true) : get_debug_type($value);
     }
 }
