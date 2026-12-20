@@ -7,18 +7,10 @@ namespace Tgi\LaravelPhpRedisSentinel\Exceptions;
 use RedisException;
 
 /**
- * Finding the master failed: no sentinel named a usable one, the named node could not be verified as master,
- * or the recovery deadline ran out before one of its setup stages could start.
+ * Finding the master failed: no sentinel named a usable one, or the recovery deadline ran out first.
  *
- * Whether that is worth retrying depends entirely on *why*, which is what `$anySentinelAnswered` records:
- *
- *  - no sentinel answered at all - the fleet is unreachable. Retrying changes nothing, so this fails fast,
- *    with every host it tried named in the message.
- *  - a sentinel answered, and there is no usable master yet: an election is in flight, a replica is still being
- *    promoted, or the budget ran out mid-setup. The retry policy treats it like any other failover-class error.
- *
- * A RedisException like everything else this driver throws at the application; see
- * {@see SentinelFailoverException} for why.
+ * Retried only when a sentinel answered, which `$anySentinelAnswered` tells. When none did, the whole fleet is
+ * unreachable, and the message names every host tried.
  *
  * @api
  */
