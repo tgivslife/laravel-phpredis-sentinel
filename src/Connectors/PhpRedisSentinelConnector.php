@@ -151,6 +151,35 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     {
         PhpRedisVersion::refuseOlder(phpversion('redis'));
 
+        $settings = $this->readSettings($config, $options);
+        $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
+        $check = $this->masterCheck($settings);
+
+        $connector = fn (bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null): Redis => $this->connectToMaster(
+            $settings, $policy, $check, $refresh, $deadline, $current,
+        );
+
+        return new PhpRedisSentinelConnection(
+            $this->firstClient($connector, $policy),
+            $connector,
+            self::withoutDiscoveryKeys($settings->config),
+            $policy,
+            $this->logger,
+            named: ! empty($settings->clientConfig['name']),
+            follow: $check === null ? null : $this->follower($settings, $check),
+        );
+    }
+
+    /**
+     * Read and check the settings, all of them before anything is contacted.
+     *
+     * @param  array<string, mixed>  $config
+     * @param  array<string, mixed>  $options
+     *
+     * @throws SentinelConfigurationException When one is unusable, or set where it is not read.
+     */
+    private function readSettings(array $config, array $options): SentinelConfiguration
+    {
         $formattedOptions = $config['options'] ?? [];
         unset($config['options']);
 
@@ -176,77 +205,45 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         $checkInterval = ConnectionSettings::wholeNumber($config, 'sentinel_check_interval', 1000, 'milliseconds');
         $cacheKey = self::masterCacheKey($service, $hosts, $config);
 
-        // Read once, from the merge the client is built from, so a bad value fails here and not at a failover.
-        $merged = array_merge($config, $options, $formattedOptions);
-        $timeout = ConnectionSettings::dataNodeTimeout($merged, 'timeout');
-        $readTimeout = ConnectionSettings::dataNodeTimeout($merged, 'read_timeout');
+        $clientConfig = array_merge(self::withoutDiscoveryKeys($config), $options, $formattedOptions);
+        $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
+        $readTimeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'read_timeout');
 
         // phpredis would reconnect a socket closed while idle to the same address, after a graceful failover the
         // demoted master; without its reconnects the close fails the next command, and the retry rediscovers.
         // Overrides any configured value: Laravel's stock config sets 3, which cannot be told from a chosen 3.
-        $clientConfig = ['max_retries' => 0, 'timeout' => $timeout, 'read_timeout' => $readTimeout]
-            + array_merge(self::withoutDiscoveryKeys($config), $options, $formattedOptions);
+        $clientConfig = ['max_retries' => 0, 'timeout' => $timeout, 'read_timeout' => $readTimeout] + $clientConfig;
 
-        $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
-
-        $check = $checkInterval === 0 ? null : self::$masterChecks["{$cacheKey}|{$checkInterval}|{$sentinelTimeout}"]
-            ??= new MasterCheck($hosts, $checkInterval, $sentinelTimeout, $this->clock);
-
-        $connector = function (bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null) use (
-            $config, $clientConfig, $service, $hosts, $sentinelTimeout, $cacheKey, $timeout, $readTimeout, $policy, $check,
-        ): Redis {
-            $failures = [];
-
-            foreach ($this->namedMasters($config, $service, $hosts, $sentinelTimeout, $cacheKey, $refresh, $deadline) as [$host, $port]) {
-                if ($current !== null && ($this->nodes[$current] ?? null) === [$host, $port]) {
-                    return $current;
-                }
-
-                try {
-                    // Sentinels that name different nodes disagree, so a second node is checked on a first attempt too.
-                    $client = $this->openClient(
-                        $host, $port, $clientConfig, $timeout, $readTimeout, $deadline, checkRole: $refresh || $failures !== [],
-                    );
-                } catch (Throwable $exception) {
-                    // A cache hit skips the role check, so an address whose client failed must not be served again.
-                    if ((self::$resolvedMasters[$cacheKey] ?? null) === [$host, $port]) {
-                        unset(self::$resolvedMasters[$cacheKey]);
-                    }
-
-                    if (! $policy->isRetryable($exception)) {
-                        throw $exception;
-                    }
-
-                    $failures["{$host}:{$port}"] = $exception;
-
-                    continue;
-                }
-
-                self::$resolvedMasters[$cacheKey] = $this->nodes[$client] = [$host, $port];
-                $check?->foundOn([$host, $port]);
-
-                return $client;
-            }
-
-            throw self::noUsableMaster($service, $failures);
-        };
-
-        $ask = fn (string $host, int $port, RecoveryDeadline $deadline): ?array => $this->masterNamedBy(
-            $host, $port, $config, $service, $sentinelTimeout, $deadline,
+        return new SentinelConfiguration(
+            $config, $service, $hosts, $sentinelTimeout, $checkInterval, $cacheKey, $clientConfig, $timeout, $readTimeout,
         );
+    }
 
-        $open = function (string $host, int $port, RecoveryDeadline $deadline) use ($clientConfig, $cacheKey, $timeout, $readTimeout): Redis {
-            $client = $this->openClient($host, $port, $clientConfig, $timeout, $readTimeout, $deadline, checkRole: true);
+    /**
+     * The process's check of the master for these settings, or null when it is turned off.
+     */
+    private function masterCheck(SentinelConfiguration $settings): ?MasterCheck
+    {
+        if ($settings->checkInterval === 0) {
+            return null;
+        }
 
-            self::$resolvedMasters[$cacheKey] = $this->nodes[$client] = [$host, $port];
+        return self::$masterChecks["{$settings->cacheKey}|{$settings->checkInterval}|{$settings->sentinelTimeout}"]
+            ??= new MasterCheck($settings->hosts, $settings->checkInterval, $settings->sentinelTimeout, $this->clock);
+    }
 
-            return $client;
-        };
-
-        // The first attempt may use the cached address; every retry rediscovers, so a stale entry costs one attempt.
+    /**
+     * The client a connection starts with, opened through the retry loop.
+     *
+     * The first attempt may use the cached address; every retry rediscovers, so a stale entry costs one attempt.
+     *
+     * @param  Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis  $connector
+     */
+    private function firstClient(Closure $connector, SentinelRetryPolicy $policy): Redis
+    {
         $refresh = false;
 
-        $client = $policy->run(
+        return $policy->run(
             function (?RecoveryDeadline $deadline) use ($connector, &$refresh): Redis {
                 return $connector($refresh, $deadline);
             },
@@ -258,12 +255,87 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
             },
             'connect',
         );
+    }
 
-        // Read as sendSetupCommands() reads it, from the merge every client is built from.
-        return new PhpRedisSentinelConnection(
-            $client, $connector, self::withoutDiscoveryKeys($config), $policy, $this->logger, ! empty($merged['name']),
-            $check === null ? null : fn (Redis $client): Redis => $check->follow($client, $this->nodes[$client] ?? null, $ask, $open),
+    /**
+     * What the connection asks now and then whether the master has moved: it hands back the client in use, or one of
+     * the new master.
+     *
+     * @return Closure(Redis): Redis
+     */
+    private function follower(SentinelConfiguration $settings, MasterCheck $check): Closure
+    {
+        $ask = function (string $host, int $port, RecoveryDeadline $deadline) use ($settings): ?array {
+            try {
+                return $this->masterNamedBy($settings, $host, $port, $deadline);
+            } catch (Throwable) {
+                return null;
+            }
+        };
+
+        $open = fn (string $host, int $port, RecoveryDeadline $deadline): Redis => $this->openClient(
+            $settings, $host, $port, $deadline, checkRole: true,
         );
+
+        return fn (Redis $client): Redis => $check->follow($client, $this->nodes[$client] ?? null, $ask, $open);
+    }
+
+    /**
+     * A client of the master, the first node the sentinels name that can be used; or the client in use, if that node is
+     * the one it is on.
+     *
+     * @param  bool  $refresh  Whether to ask the sentinels even when the address is cached, and check the node's role.
+     * @param  Redis|null  $current  The client in use, if it may be handed back.
+     *
+     * @throws Throwable When no node can be used; a failure that is not failover-class at once.
+     */
+    private function connectToMaster(
+        SentinelConfiguration $settings,
+        SentinelRetryPolicy $policy,
+        ?MasterCheck $check,
+        bool $refresh,
+        ?RecoveryDeadline $deadline,
+        ?Redis $current,
+    ): Redis {
+        $failures = [];
+
+        foreach ($this->namedMasters($settings, $refresh, $deadline) as [$host, $port]) {
+            if ($current !== null && ($this->nodes[$current] ?? null) === [$host, $port]) {
+                return $current;
+            }
+
+            try {
+                // Sentinels that name different nodes disagree, so a second node is checked on a first attempt too.
+                $client = $this->openClient($settings, $host, $port, $deadline, checkRole: $refresh || $failures !== []);
+            } catch (Throwable $exception) {
+                self::forgetMaster($settings, $host, $port);
+
+                if (! $policy->isRetryable($exception)) {
+                    throw $exception;
+                }
+
+                $failures[] = ["{$host}:{$port}", $exception];
+
+                continue;
+            }
+
+            $check?->foundOn([$host, $port]);
+
+            return $client;
+        }
+
+        throw self::noUsableMaster($settings->service, $failures);
+    }
+
+    /**
+     * Drop a node whose client failed from the cache, if it is the one cached: a cache hit skips the role check, so its
+     * address must not be served again.
+     */
+    private static function forgetMaster(SentinelConfiguration $settings, string $host, int $port): void
+    {
+        if ((self::$resolvedMasters[$settings->cacheKey] ?? null) === [$host, $port]) {
+            unset(self::$resolvedMasters[$settings->cacheKey]);
+        }
     }
 
     /**
@@ -319,42 +391,33 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * A client of the node, set up, and verified as the master if asked to.
+     * A client of the node, set up, verified as the master if asked to, and the one cached from then on.
      *
      * Setup runs under timeouts cut to the deadline; the configured read timeout returns afterward.
      *
-     * @param  array<array-key, mixed>  $config  The configuration of the client, without the node's address.
-     * @param  float  $timeout  The configured connect timeout.
-     * @param  float  $readTimeout  The configured read timeout.
-     *
      * @throws Throwable When the node cannot be reached, refuses the setup or is not the master.
      */
-    private function openClient(
-        string $host,
-        int $port,
-        array $config,
-        float $timeout,
-        float $readTimeout,
-        ?RecoveryDeadline $deadline,
-        bool $checkRole,
-    ): Redis {
+    private function openClient(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline, bool $checkRole): Redis
+    {
         $client = ($this->clients)($this->clampClientTimeouts(
-            ['host' => $host, 'port' => $port] + array_diff_key($config, self::SETUP_COMMAND_KEYS), $timeout, $readTimeout, $deadline,
+            ['host' => $host, 'port' => $port] + array_diff_key($settings->clientConfig, self::SETUP_COMMAND_KEYS), $settings, $deadline,
         ));
 
         try {
-            $this->sendSetupCommands($client, $config, $readTimeout, $deadline, "{$host}:{$port}");
+            $this->sendSetupCommands($client, $settings, $deadline, "{$host}:{$port}");
 
             if ($checkRole) {
-                $this->stage($client, $readTimeout, $deadline, "the role check of [{$host}:{$port}]", function () use ($client, $host, $port): void {
+                $this->stage($client, $settings->readTimeout, $deadline, "the role check of [{$host}:{$port}]", function () use ($client, $host, $port): void {
                     $this->assertMaster($client, $host, $port);
                 });
             }
         } finally {
             if ($deadline !== null) {
-                $client->setOption(Redis::OPT_READ_TIMEOUT, $readTimeout);
+                $client->setOption(Redis::OPT_READ_TIMEOUT, $settings->readTimeout);
             }
         }
+
+        self::$resolvedMasters[$settings->cacheKey] = $this->nodes[$client] = [$host, $port];
 
         return $client;
     }
@@ -365,14 +428,14 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * Replies are ignored, as in Laravel. The commands follow the local options rather than running among them,
      * which changes nothing: their arguments are never serialized, compressed or prefixed.
      *
-     * @param  array<array-key, mixed>  $config
-     * @param  float  $readTimeout  The configured read timeout, which each stage's read is cut from.
-     *
      * @throws SentinelDiscoveryException Retryable: the deadline was spent before a stage started.
      * @throws SentinelConfigurationException When a credential or the database is not a scalar.
      */
-    private function sendSetupCommands(Redis $client, array $config, float $readTimeout, ?RecoveryDeadline $deadline, string $node): void
+    private function sendSetupCommands(Redis $client, SentinelConfiguration $settings, ?RecoveryDeadline $deadline, string $node): void
     {
+        $config = $settings->clientConfig;
+        $readTimeout = $settings->readTimeout;
+
         if (! empty($config['password'])) {
             $credentials = self::credentials($config);
 
@@ -494,68 +557,31 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * Only reads the cache: the caller writes it once the node's client is built and, on a rediscovery, verified.
      * A cached address comes alone, since it is a retry that rediscovers.
      *
-     * @param  array<string, mixed>  $config
-     * @param  list<array{0: string, 1: int}>  $hosts  The sentinels, parsed.
-     * @param  float  $sentinelTimeout  Each probe's connect and read timeout, as configured.
      * @return Generator<int, array{0: string, 1: int}>
      *
      * @throws SentinelDiscoveryException When no sentinel names a usable master.
      * @throws SentinelConfigurationException When no sentinel host is configured, or a setting is malformed.
      */
-    private function namedMasters(
-        array $config,
-        string $service,
-        array $hosts,
-        float $sentinelTimeout,
-        string $cacheKey,
-        bool $refresh,
-        ?RecoveryDeadline $deadline,
-    ): Generator {
-        if (! $refresh && isset(self::$resolvedMasters[$cacheKey])) {
-            yield self::$resolvedMasters[$cacheKey];
+    private function namedMasters(SentinelConfiguration $settings, bool $refresh, ?RecoveryDeadline $deadline): Generator
+    {
+        if (! $refresh && isset(self::$resolvedMasters[$settings->cacheKey])) {
+            yield self::$resolvedMasters[$settings->cacheKey];
 
             return;
         }
 
-        if ($hosts === []) {
+        if ($settings->hosts === []) {
             throw new SentinelConfigurationException('No Redis sentinel hosts configured: set sentinel_hosts.');
         }
 
         $named = [];
         $failures = [];
-        $answered = false;
-        $wentAway = 0;
 
-        foreach ($hosts as [$host, $port]) {
-            if ($deadline?->spent()) {
-                $failures[] = "{$host}:{$port} (not tried: the recovery deadline was spent)";
-
-                continue;
-            }
-
+        foreach ($settings->hosts as [$host, $port]) {
             try {
-                $address = ($this->sentinels)($host, $port, $this->clampSentinelTimeout($config, $sentinelTimeout, $deadline))
-                    ->getMasterAddrByName($service);
+                $master = $this->askSentinel($settings, $host, $port, $deadline);
             } catch (RedisException $exception) {
-                $failures[] = "{$host}:{$port} ({$exception->getMessage()})";
-                $wentAway += str_contains($exception->getMessage(), 'went away') ? 1 : 0;
-
-                continue;
-            }
-
-            $answered = true;
-
-            // A late answer may name a good master, but a client built from it could only overrun the deadline.
-            if ($deadline?->spent()) {
-                $failures[] = "{$host}:{$port} (answered after the recovery deadline was spent)";
-
-                continue;
-            }
-
-            $master = self::usableAddress($address);
-
-            if ($master === null) {
-                $failures[] = "{$host}:{$port} (no usable master known for service [{$service}])";
+                $failures[] = ["{$host}:{$port}", $exception];
 
                 continue;
             }
@@ -568,58 +594,100 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         }
 
         if ($named === []) {
-            throw new SentinelDiscoveryException(sprintf(
-                'Unable to resolve the Redis master for service [%s] from any configured sentinel: %s%s',
-                $service,
-                implode('; ', $failures),
-                self::tlsHint($config, $wentAway === count($hosts)),
-            ), anySentinelAnswered: $answered);
+            throw self::noMasterNamed($settings, $failures);
         }
     }
 
     /**
-     * The master one sentinel names, or null when it names none or does not answer.
+     * The master one sentinel names, asked only while there is time left to use the answer.
      *
-     * @param  array<string, mixed>  $config
-     * @return array{0: string, 1: int}|null
+     * @return array{0: string, 1: int}
+     *
+     * @throws RedisException When it does not answer; a SentinelDiscoveryException when it names no usable master, or
+     *                        the deadline was spent before or while it was asked.
      */
-    private function masterNamedBy(
-        string $host,
-        int $port,
-        array $config,
-        string $service,
-        float $sentinelTimeout,
-        RecoveryDeadline $deadline,
-    ): ?array {
-        try {
-            return self::usableAddress(($this->sentinels)($host, $port, $this->clampSentinelTimeout($config, $sentinelTimeout, $deadline))
-                ->getMasterAddrByName($service));
-        } catch (Throwable) {
-            return null;
+    private function askSentinel(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): array
+    {
+        if ($deadline?->spent()) {
+            throw new SentinelDiscoveryException('not tried: the recovery deadline was spent');
         }
+
+        $master = $this->masterNamedBy($settings, $host, $port, $deadline);
+
+        // A late answer may name a good master, but a client built from it could only overrun the deadline.
+        if ($deadline?->spent()) {
+            throw new SentinelDiscoveryException('answered after the recovery deadline was spent', anySentinelAnswered: true);
+        }
+
+        return $master ?? throw new SentinelDiscoveryException(
+            "no usable master known for service [{$settings->service}]",
+            anySentinelAnswered: true,
+        );
+    }
+
+    /**
+     * The master one sentinel names, or null when it names none that can be used. Its probe timeout is cut to what the
+     * deadline has left.
+     *
+     * @return array{0: string, 1: int}|null
+     *
+     * @throws RedisException When it does not answer.
+     */
+    private function masterNamedBy(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): ?array
+    {
+        $config = $settings->config;
+        $config['sentinel_timeout'] = $deadline?->clamp($settings->sentinelTimeout) ?? $settings->sentinelTimeout;
+
+        return self::usableAddress(($this->sentinels)($host, $port, $config)->getMasterAddrByName($settings->service));
+    }
+
+    /**
+     * What a discovery fails with when no sentinel names a usable master.
+     *
+     * @param  list<array{0: string, 1: RedisException}>  $failures  Each sentinel's address and failure.
+     */
+    private static function noMasterNamed(SentinelConfiguration $settings, array $failures): SentinelDiscoveryException
+    {
+        $exceptions = array_column($failures, 1);
+        $answered = array_filter($exceptions, static fn (RedisException $exception): bool => $exception instanceof SentinelDiscoveryException && $exception->anySentinelAnswered);
+        $wentAway = array_filter($exceptions, static fn (RedisException $exception): bool => str_contains($exception->getMessage(), 'went away'));
+
+        return new SentinelDiscoveryException(sprintf(
+            'Unable to resolve the Redis master for service [%s] from any configured sentinel: %s%s',
+            $settings->service,
+            self::listFailures($failures),
+            self::tlsHint($settings->config, everySentinelWentAway: count($wentAway) === count($failures)),
+        ), anySentinelAnswered: $answered !== []);
     }
 
     /**
      * What an attempt fails with when no node the sentinels name can be used: the node's own failure when they name
      * one, otherwise an exception that names each node with its failure.
      *
-     * @param  array<string, Throwable>  $failures  Each node's failure, by its address.
+     * @param  list<array{0: string, 1: Throwable}>  $failures  Each node's address and failure.
      */
     private static function noUsableMaster(string $service, array $failures): Throwable
     {
         if (count($failures) === 1) {
-            return array_values($failures)[0];
+            return $failures[0][1];
         }
 
         return new SentinelDiscoveryException(sprintf(
             'No Redis master the sentinels name for service [%s] can be used: %s',
             $service,
-            implode('; ', array_map(
-                static fn (string $node, Throwable $failure): string => "{$node} ({$failure->getMessage()})",
-                array_keys($failures),
-                $failures,
-            )),
+            self::listFailures($failures),
         ), anySentinelAnswered: true);
+    }
+
+    /**
+     * @param  list<array{0: string, 1: Throwable}>  $failures  Each server's address and failure.
+     */
+    private static function listFailures(array $failures): string
+    {
+        return implode('; ', array_map(
+            static fn (array $failure): string => "{$failure[0]} ({$failure[1]->getMessage()})",
+            $failures,
+        ));
     }
 
     /**
@@ -696,29 +764,16 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * The configuration a sentinel client is built from, its probe timeout cut to what the deadline has left.
-     *
-     * @param  array<string, mixed>  $config
-     * @return array<string, mixed>
-     */
-    private function clampSentinelTimeout(array $config, float $sentinelTimeout, ?RecoveryDeadline $deadline): array
-    {
-        $config['sentinel_timeout'] = $deadline?->clamp($sentinelTimeout) ?? $sentinelTimeout;
-
-        return $config;
-    }
-
-    /**
      * The data node's connect and read timeouts cut to what the deadline has left.
      *
      * @param  array<array-key, mixed>  $config
      * @return array<array-key, mixed>
      */
-    private function clampClientTimeouts(array $config, float $timeout, float $readTimeout, ?RecoveryDeadline $deadline): array
+    private function clampClientTimeouts(array $config, SentinelConfiguration $settings, ?RecoveryDeadline $deadline): array
     {
         if ($deadline !== null) {
-            $config['timeout'] = $deadline->clamp($timeout);
-            $config['read_timeout'] = $deadline->clamp($readTimeout);
+            $config['timeout'] = $deadline->clamp($settings->timeout);
+            $config['read_timeout'] = $deadline->clamp($settings->readTimeout);
         }
 
         return $config;
