@@ -26,10 +26,6 @@ final class SentinelClientFactory
      */
     private const int DEFAULT_SENTINEL_PORT = 26379;
 
-    public function __construct(
-        private readonly HostListParser $hosts = new HostListParser('sentinel_hosts', self::DEFAULT_SENTINEL_PORT),
-    ) {}
-
     /**
      * A client for a single sentinel. It connects lazily, on its first command.
      *
@@ -55,7 +51,7 @@ final class SentinelClientFactory
      */
     public function parseHosts(string|array $hosts): array
     {
-        return $this->hosts->parseHosts($hosts);
+        return (new HostListParser('sentinel_hosts', self::DEFAULT_SENTINEL_PORT))->parseHosts($hosts);
     }
 
     /**
