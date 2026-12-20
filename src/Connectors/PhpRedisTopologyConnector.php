@@ -12,11 +12,9 @@ use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 
 /**
  * The `phpredis` client's connector: a connection with `sentinel_hosts` goes to the Sentinel connector, every other
- * connection and every Cluster to Laravel's own, held by composition rather than reached through the manager.
+ * connection and every Cluster to Laravel's own.
  *
- * `sentinel_hosts` selects Sentinel even when null or empty, so a bad value fails as a configuration error instead of opening a standalone connection.
- * A `sentinel_` key wherever the package does not read it is refused, so a misspelled or differently cased `sentinel_hosts` cannot open one either.
- * The unprefixed `retry_*` keys are left alone: a body shared with a Sentinel connection may carry them.
+ * A `sentinel_` key is refused wherever the package does not read it.
  *
  * @internal
  */

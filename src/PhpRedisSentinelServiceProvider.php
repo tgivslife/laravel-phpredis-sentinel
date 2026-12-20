@@ -15,8 +15,7 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 
 /**
- * Puts the topology connector behind Laravel's `phpredis` client, lazily: nothing is read or opened until the Redis
- * manager is first resolved, and connections open only when used.
+ * Puts the topology connector behind Laravel's `phpredis` client, once the Redis manager is first resolved.
  *
  * An `extend('phpredis', ...)` registered later, by the application or another package, replaces this one.
  *
@@ -30,8 +29,7 @@ class PhpRedisSentinelServiceProvider extends ServiceProvider
     #[\Override]
     public function register(): void
     {
-        // An extender, not a resolving callback: it runs before the manager is cached, so a refusal holds on every resolution;
-        // it never matches phpredis's own Redis class; and it applies at once to a resolved manager.
+        // An extender, not a resolving callback: it runs before the manager is cached, so a refusal holds every time.
         $this->app->extend('redis', static function (RedisManager $redis, Container $app): RedisManager {
             static::configure($redis, $app);
 
@@ -56,12 +54,7 @@ class PhpRedisSentinelServiceProvider extends ServiceProvider
 
     /**
      * Ensure there is no `sentinel_` key anywhere in `database.redis` when the client is not `phpredis`: the package's
-     * connector never runs then, and Predis would open a standalone connection to the block's host and port without
-     * a word.
-     *
-     * Unlike the `phpredis` path, which Laravel never tells the connection's name, the messages name the place, and
-     * the client wherever changing it is part of the fix, so one attempt is enough to set both right.
-     * Read the way Laravel reads it: a missing `client` means `phpredis`, a null one does not.
+     * connector never runs then, and Predis would open a standalone connection without a word.
      *
      * @throws SentinelConfigurationException When a `sentinel_` key is set under another client.
      */

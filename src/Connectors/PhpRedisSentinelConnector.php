@@ -31,16 +31,7 @@ use WeakMap;
 /**
  * Opens a phpredis connection to whichever node the sentinels currently name as master.
  *
- * Discovery asks each configured sentinel in turn, until one names a node that can be used. An ordinary client is
- * built for it, so auth, database, prefix and client options behave as on a standalone connection. The master address
- * is cached per process, so the connections of one request pay for one sentinel round trip.
- *
- * Opening the connection runs in the retry budget too: php-fpm reconnects on every request, so a request during
- * an election fails while connecting. A fleet where no sentinel answers fails at once, naming every host tried, as
- * do configuration errors and errors that are not failover-class.
- *
- * A connection held open asks again every `sentinel_check_interval`, a second by default and never with 0, whether the
- * master has moved: see {@see MasterCheck}.
+ * The reasons behind each step are in docs/how-it-works.md.
  *
  * @internal
  */
@@ -49,8 +40,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     /**
      * Configuration keys consumed by discovery, removed before a data-node client is built.
      *
-     * `url` is normally gone already (RedisManager parses it into host and port first); it is listed so the
-     * connector stays correct when driven directly.
+     * RedisManager has normally parsed `url` already; it is here for a caller that drives the connector directly.
      *
      * @var list<string>
      */
@@ -109,18 +99,15 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     /**
      * Connect to the current master.
      *
-     * The connection gets a client factory that rediscovers the master; only the first attempt of each connect()
-     * passes `false`, which lets it use the cached address. Laravel's closure pins the address it started with,
-     * the old master after a failover. Given the client in use, the factory hands it back if its node is still the
-     * master, so that the connection can tell whether the master has moved.
+     * The connection gets a client factory that rediscovers the master, as Laravel's pins the address it started with.
      *
      * @param  array<string, mixed>  $config  A `database.redis.*` connection entry.
      * @param  array<string, mixed>  $options  The `database.redis.options` array.
      *
      * @throws SentinelConfigurationException When the configuration is unusable.
      * @throws SentinelDiscoveryException When no sentinel answers.
-     * @throws SentinelFailoverException When the retry budget is spent, or at the first failover while retries are disabled.
-     * @throws RedisException When the master refuses setup for a reason that is not a failover, such as a wrong password.
+     * @throws SentinelFailoverException When the retry budget is spent, or at the first failover with retries disabled.
+     * @throws RedisException When the master refuses the setup for another reason, such as a wrong password.
      * @throws RuntimeException When phpredis is missing or older than the package supports.
      */
     #[\Override]
@@ -189,9 +176,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
         $readTimeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'read_timeout');
 
-        // phpredis would reconnect a socket closed while idle to the same address, after a graceful failover the
-        // demoted master; without its reconnects the close fails the next command, and the retry rediscovers.
-        // Overrides any configured value: Laravel's stock config sets 3, which cannot be told from a chosen 3.
+        // Whatever is configured: phpredis's own reconnects go to the same address, after a failover the old master's.
         $clientConfig = ['max_retries' => 0, 'timeout' => $timeout, 'read_timeout' => $readTimeout] + $clientConfig;
 
         return new SentinelConfiguration(
@@ -326,11 +311,9 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * Sentinel manages a master and its replicas, never a Redis Cluster.
+     * Refuse a Redis Cluster, which Sentinel never manages.
      *
-     * Only a guard: the manager never calls it, since the topology connector hands every Cluster to Laravel's own
-     * connector. Kept because the method is inherited, and would otherwise build a Cluster when this connector is
-     * driven directly.
+     * Only a guard for a caller that drives this connector directly: the topology connector never calls it.
      *
      * @param  array<array-key, mixed>  $config
      * @param  array<array-key, mixed>  $clusterOptions
@@ -380,10 +363,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * AUTH, SELECT and CLIENT SETNAME, with rules copied from Laravel's PhpRedisConnector::createClient().
-     *
-     * Replies are ignored, as in Laravel. The commands follow the local options rather than running among them,
-     * which changes nothing: their arguments are never serialized, compressed or prefixed.
+     * Send AUTH, SELECT and CLIENT SETNAME, by the rules of Laravel's PhpRedisConnector::createClient().
      *
      * @throws SentinelDiscoveryException Retryable: the deadline was spent before a stage started.
      * @throws SentinelConfigurationException When a credential or the database is not a scalar.
@@ -469,11 +449,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * Reject a rediscovered node that is not the master yet.
-     *
-     * Only on rediscovery, and once sentinels disagree, so the happy path costs nothing: sentinels switch before the
-     * old master finishes demoting, and a replica answers reads, so the mistake would otherwise stay hidden until the
-     * next write.
+     * Reject a rediscovered node that is not the master yet, which would otherwise show only at the next write.
      *
      * @throws SentinelDiscoveryException Retryable: the promotion has not landed yet.
      */
