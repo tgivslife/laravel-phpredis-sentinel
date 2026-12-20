@@ -15,6 +15,7 @@ use ReflectionProperty;
 use stdClass;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
+use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
@@ -1263,7 +1264,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $connector->connect($config + ['sentinel_username' => 'ops', 'sentinel_password' => 'sentinel-secret'], []);
         $this->assertSame(3, $this->discoveries, 'identical credentials share the entry');
 
-        $keys = implode("\n", array_keys((new ReflectionProperty(PhpRedisSentinelConnector::class, 'resolvedMasters'))->getValue()));
+        $keys = implode("\n", array_keys((new ReflectionProperty(MasterResolver::class, 'masters'))->getValue()));
         $this->assertStringNotContainsString('secret', $keys, 'no password in the cache key');
         $this->assertStringNotContainsString('ops', $keys, 'nor a username');
         $this->assertStringNotContainsString('other', $keys);

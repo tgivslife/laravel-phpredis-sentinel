@@ -12,7 +12,7 @@ use ReflectionProperty;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
-use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
+use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Child;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
@@ -59,10 +59,10 @@ abstract class IntegrationTestCase extends TestCase
 
         $this->ensureCanonicalServers();
 
-        // The connector caches each service's master for the process, and what its last check of it found. After a test
+        // The resolver caches each service's master for the process, and what its last check of it found. After a test
         // that failed over, the reset makes the cached node a replica again, and a cache hit runs no role check.
-        (new ReflectionProperty(PhpRedisSentinelConnector::class, 'resolvedMasters'))->setValue(null, []);
-        (new ReflectionProperty(PhpRedisSentinelConnector::class, 'masterChecks'))->setValue(null, []);
+        (new ReflectionProperty(MasterResolver::class, 'masters'))->setValue(null, []);
+        (new ReflectionProperty(MasterResolver::class, 'checks'))->setValue(null, []);
 
         $this->logger = new RecordingLogger;
         $this->application()->instance(LoggerInterface::class, $this->logger);

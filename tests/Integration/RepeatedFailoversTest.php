@@ -9,7 +9,7 @@ use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Redis;
 use ReflectionProperty;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
-use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
+use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Child;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
@@ -179,7 +179,7 @@ final class RepeatedFailoversTest extends IntegrationTestCase
             'ports' => $ports,
             'warnings' => $warnings,
             'moves' => $this->logger->takeInfos(),
-            'cached_masters' => array_values((new ReflectionProperty(PhpRedisSentinelConnector::class, 'resolvedMasters'))->getValue()),
+            'cached_masters' => array_values((new ReflectionProperty(MasterResolver::class, 'masters'))->getValue()),
         ], JSON_THROW_ON_ERROR);
     }
 

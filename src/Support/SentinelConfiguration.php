@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tgi\LaravelPhpRedisSentinel\Connectors;
+namespace Tgi\LaravelPhpRedisSentinel\Support;
 
 /**
  * A Sentinel connection's configuration, read and checked once, so that a bad value fails when the connection is made

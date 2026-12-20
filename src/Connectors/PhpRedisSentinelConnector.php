@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Connectors;
 
 use Closure;
-use Generator;
 use Illuminate\Redis\Connectors\PhpRedisConnector;
 use Psr\Log\LoggerInterface;
 use Redis;
@@ -14,6 +13,7 @@ use RedisSentinel;
 use RuntimeException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Discovery\MasterCheck;
+use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
 use Tgi\LaravelPhpRedisSentinel\Discovery\SentinelClientFactory;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
@@ -24,6 +24,7 @@ use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SystemClock;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Tgi\LaravelPhpRedisSentinel\Support\PhpRedisVersion;
+use Tgi\LaravelPhpRedisSentinel\Support\SentinelConfiguration;
 use Throwable;
 use WeakMap;
 
@@ -69,31 +70,9 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      */
     private const array SETUP_COMMAND_KEYS = ['password' => true, 'database' => true, 'name' => true];
 
-    /**
-     * Per-process master address cache: masterCacheKey() => [host, port].
-     *
-     * Holds only a node whose client was built and, on a rediscovery, verified as master, and drops one whose client
-     * failed, so a stale entry costs one failed attempt before the retry rediscovers.
-     * No cross-process cache by design.
-     *
-     * @var array<string, array{0: string, 1: int}>
-     */
-    private static array $resolvedMasters = [];
-
-    /**
-     * Per-process checks of the master, one for each masterCacheKey() and the settings that pace it, so that the
-     * connections of a process share one.
-     *
-     * @var array<string, MasterCheck>
-     */
-    private static array $masterChecks = [];
-
     private readonly SentinelClientFactory $sentinelClients;
 
-    /**
-     * @var Closure(string, int, array<string, mixed>): RedisSentinel
-     */
-    private readonly Closure $sentinels;
+    private readonly MasterResolver $resolver;
 
     /**
      * @var Closure(array<array-key, mixed>): Redis
@@ -124,7 +103,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         private readonly MonotonicClock $clock = new SystemClock,
     ) {
         $this->sentinelClients = new SentinelClientFactory;
-        $this->sentinels = $sentinels ?? $this->sentinelClients->make(...);
+        $this->resolver = new MasterResolver($sentinels ?? $this->sentinelClients->make(...), $clock);
         $this->clients = $clients ?? $this->createClient(...);
         $this->nodes = new WeakMap;
     }
@@ -153,7 +132,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
 
         $settings = $this->readSettings($config, $options);
         $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
-        $check = $this->masterCheck($settings);
+        $check = $this->resolver->check($settings);
 
         $connector = fn (bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null): Redis => $this->connectToMaster(
             $settings, $policy, $check, $refresh, $deadline, $current,
@@ -203,7 +182,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         $hosts = $this->sentinelClients->parseHosts(ConnectionSettings::hostList($config));
         $sentinelTimeout = ConnectionSettings::sentinelTimeout($config);
         $checkInterval = ConnectionSettings::wholeNumber($config, 'sentinel_check_interval', 1000, 'milliseconds');
-        $cacheKey = self::masterCacheKey($service, $hosts, $config);
+        $cacheKey = MasterResolver::cacheKey($service, $hosts, $config);
 
         $clientConfig = array_merge(self::withoutDiscoveryKeys($config), $options, $formattedOptions);
         $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
@@ -217,19 +196,6 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         return new SentinelConfiguration(
             $config, $service, $hosts, $sentinelTimeout, $checkInterval, $cacheKey, $clientConfig, $timeout, $readTimeout,
         );
-    }
-
-    /**
-     * The process's check of the master for these settings, or null when it is turned off.
-     */
-    private function masterCheck(SentinelConfiguration $settings): ?MasterCheck
-    {
-        if ($settings->checkInterval === 0) {
-            return null;
-        }
-
-        return self::$masterChecks["{$settings->cacheKey}|{$settings->checkInterval}|{$settings->sentinelTimeout}"]
-            ??= new MasterCheck($settings->hosts, $settings->checkInterval, $settings->sentinelTimeout, $this->clock);
     }
 
     /**
@@ -267,7 +233,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     {
         $ask = function (string $host, int $port, RecoveryDeadline $deadline) use ($settings): ?array {
             try {
-                return $this->masterNamedBy($settings, $host, $port, $deadline);
+                return $this->resolver->namedBy($settings, $host, $port, $deadline);
             } catch (Throwable) {
                 return null;
             }
@@ -299,7 +265,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     ): Redis {
         $failures = [];
 
-        foreach ($this->namedMasters($settings, $refresh, $deadline) as [$host, $port]) {
+        foreach ($this->resolver->candidates($settings, $refresh, $deadline) as [$host, $port]) {
             if ($current !== null && ($this->nodes[$current] ?? null) === [$host, $port]) {
                 return $current;
             }
@@ -308,7 +274,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
                 // Sentinels that name different nodes disagree, so a second node is checked on a first attempt too.
                 $client = $this->openClient($settings, $host, $port, $deadline, checkRole: $refresh || $failures !== []);
             } catch (Throwable $exception) {
-                self::forgetMaster($settings, $host, $port);
+                $this->resolver->forget($settings, $host, $port);
 
                 if (! $policy->isRetryable($exception)) {
                     throw $exception;
@@ -324,18 +290,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
             return $client;
         }
 
-        throw self::noUsableMaster($settings->service, $failures);
-    }
-
-    /**
-     * Drop a node whose client failed from the cache, if it is the one cached: a cache hit skips the role check, so its
-     * address must not be served again.
-     */
-    private static function forgetMaster(SentinelConfiguration $settings, string $host, int $port): void
-    {
-        if ((self::$resolvedMasters[$settings->cacheKey] ?? null) === [$host, $port]) {
-            unset(self::$resolvedMasters[$settings->cacheKey]);
-        }
+        throw MasterResolver::unusable($settings->service, $failures);
     }
 
     /**
@@ -417,7 +372,8 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
             }
         }
 
-        self::$resolvedMasters[$settings->cacheKey] = $this->nodes[$client] = [$host, $port];
+        $this->nodes[$client] = [$host, $port];
+        $this->resolver->remember($settings, $host, $port);
 
         return $client;
     }
@@ -542,225 +498,6 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
                 anySentinelAnswered: true,
             );
         }
-    }
-
-    /**
-     * The master addresses the sentinels name, each once, asking the configured hosts in order.
-     *
-     * The next sentinel is asked only when the caller wants another address, and it stops at the first node it can
-     * use, so most often one is asked. A sentinel that was cut off during a failover goes on naming the old master,
-     * and the next one may know better.
-     *
-     * Unreachable and unaware sentinels are skipped; when none names a master, the exception names every host tried
-     * and records whether any answered, which separates an election from an outage.
-     * Under a deadline each probe waits at most what is left, and once nothing is left the rest are named as not tried.
-     * Only reads the cache: the caller writes it once the node's client is built and, on a rediscovery, verified.
-     * A cached address comes alone, since it is a retry that rediscovers.
-     *
-     * @return Generator<int, array{0: string, 1: int}>
-     *
-     * @throws SentinelDiscoveryException When no sentinel names a usable master.
-     * @throws SentinelConfigurationException When no sentinel host is configured, or a setting is malformed.
-     */
-    private function namedMasters(SentinelConfiguration $settings, bool $refresh, ?RecoveryDeadline $deadline): Generator
-    {
-        if (! $refresh && isset(self::$resolvedMasters[$settings->cacheKey])) {
-            yield self::$resolvedMasters[$settings->cacheKey];
-
-            return;
-        }
-
-        if ($settings->hosts === []) {
-            throw new SentinelConfigurationException('No Redis sentinel hosts configured: set sentinel_hosts.');
-        }
-
-        $named = [];
-        $failures = [];
-
-        foreach ($settings->hosts as [$host, $port]) {
-            try {
-                $master = $this->askSentinel($settings, $host, $port, $deadline);
-            } catch (RedisException $exception) {
-                $failures[] = ["{$host}:{$port}", $exception];
-
-                continue;
-            }
-
-            if (! in_array($master, $named, true)) {
-                $named[] = $master;
-
-                yield $master;
-            }
-        }
-
-        if ($named === []) {
-            throw self::noMasterNamed($settings, $failures);
-        }
-    }
-
-    /**
-     * The master one sentinel names, asked only while there is time left to use the answer.
-     *
-     * @return array{0: string, 1: int}
-     *
-     * @throws RedisException When it does not answer; a SentinelDiscoveryException when it names no usable master, or
-     *                        the deadline was spent before or while it was asked.
-     */
-    private function askSentinel(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): array
-    {
-        if ($deadline?->spent()) {
-            throw new SentinelDiscoveryException('not tried: the recovery deadline was spent');
-        }
-
-        $master = $this->masterNamedBy($settings, $host, $port, $deadline);
-
-        // A late answer may name a good master, but a client built from it could only overrun the deadline.
-        if ($deadline?->spent()) {
-            throw new SentinelDiscoveryException('answered after the recovery deadline was spent', anySentinelAnswered: true);
-        }
-
-        return $master ?? throw new SentinelDiscoveryException(
-            "no usable master known for service [{$settings->service}]",
-            anySentinelAnswered: true,
-        );
-    }
-
-    /**
-     * The master one sentinel names, or null when it names none that can be used. Its probe timeout is cut to what the
-     * deadline has left.
-     *
-     * @return array{0: string, 1: int}|null
-     *
-     * @throws RedisException When it does not answer.
-     */
-    private function masterNamedBy(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): ?array
-    {
-        $config = $settings->config;
-        $config['sentinel_timeout'] = $deadline?->clamp($settings->sentinelTimeout) ?? $settings->sentinelTimeout;
-
-        return self::usableAddress(($this->sentinels)($host, $port, $config)->getMasterAddrByName($settings->service));
-    }
-
-    /**
-     * What a discovery fails with when no sentinel names a usable master.
-     *
-     * @param  list<array{0: string, 1: RedisException}>  $failures  Each sentinel's address and failure.
-     */
-    private static function noMasterNamed(SentinelConfiguration $settings, array $failures): SentinelDiscoveryException
-    {
-        $exceptions = array_column($failures, 1);
-        $answered = array_filter($exceptions, static fn (RedisException $exception): bool => $exception instanceof SentinelDiscoveryException && $exception->anySentinelAnswered);
-        $wentAway = array_filter($exceptions, static fn (RedisException $exception): bool => str_contains($exception->getMessage(), 'went away'));
-
-        return new SentinelDiscoveryException(sprintf(
-            'Unable to resolve the Redis master for service [%s] from any configured sentinel: %s%s',
-            $settings->service,
-            self::listFailures($failures),
-            self::tlsHint($settings->config, everySentinelWentAway: count($wentAway) === count($failures)),
-        ), anySentinelAnswered: $answered !== []);
-    }
-
-    /**
-     * What an attempt fails with when no node the sentinels name can be used: the node's own failure when they name
-     * one, otherwise an exception that names each node with its failure.
-     *
-     * @param  list<array{0: string, 1: Throwable}>  $failures  Each node's address and failure.
-     */
-    private static function noUsableMaster(string $service, array $failures): Throwable
-    {
-        if (count($failures) === 1) {
-            return $failures[0][1];
-        }
-
-        return new SentinelDiscoveryException(sprintf(
-            'No Redis master the sentinels name for service [%s] can be used: %s',
-            $service,
-            self::listFailures($failures),
-        ), anySentinelAnswered: true);
-    }
-
-    /**
-     * @param  list<array{0: string, 1: Throwable}>  $failures  Each server's address and failure.
-     */
-    private static function listFailures(array $failures): string
-    {
-        return implode('; ', array_map(
-            static fn (array $failure): string => "{$failure[0]} ({$failure[1]->getMessage()})",
-            $failures,
-        ));
-    }
-
-    /**
-     * The hint a discovery failure ends with when every sentinel went away and sentinel TLS is configured; otherwise
-     * empty. RedisSentinel reports a failed TLS handshake as "went away", as it does a sentinel that is down.
-     *
-     * @param  array<string, mixed>  $config
-     */
-    private static function tlsHint(array $config, bool $everySentinelWentAway): string
-    {
-        return $everySentinelWentAway && self::usesSentinelTls($config)
-            ? '; with sentinel TLS configured, a failed handshake reads the same way: check that sentinel_context'
-                .' trusts the sentinels\' certificates and matches the name they are for'
-            : '';
-    }
-
-    /**
-     * Whether the sentinels are reached over TLS: a scheme or SSL options for them, either of which turns it on.
-     *
-     * @param  array<string, mixed>  $config
-     */
-    private static function usesSentinelTls(array $config): bool
-    {
-        return ConnectionSettings::string($config, 'sentinel_scheme', '') !== '' || isset($config['sentinel_context']);
-    }
-
-    /**
-     * The master cache key: the service, the sentinel endpoints and a hash of how the sentinels are reached, their
-     * credentials and TLS settings.
-     *
-     * A cache hit asks no sentinel, so connections that differ only in those must not share an entry: one with a wrong
-     * password or CA, or no TLS at all, would work until its first rediscovery, during a failover. Only a hash of them
-     * goes into the key, never the values. The context is hashed as configured, so two forms of the same options cost
-     * one discovery more.
-     *
-     * @param  list<array{0: string, 1: int}>  $hosts  The sentinels, parsed.
-     * @param  array<string, mixed>  $config
-     *
-     * @throws SentinelConfigurationException When a credential or the scheme is not a scalar, or the username holds
-     *                                        whitespace.
-     */
-    private static function masterCacheKey(string $service, array $hosts, array $config): string
-    {
-        $access = hash('sha256', serialize([
-            ConnectionSettings::sentinelUsername($config),
-            ConnectionSettings::string($config, 'sentinel_password', ''),
-            ConnectionSettings::string($config, 'sentinel_scheme', ''),
-            $config['sentinel_context'] ?? null,
-        ]));
-
-        return $service
-            .'|'.implode(',', array_map(static fn (array $host): string => "{$host[0]}:{$host[1]}", $hosts))
-            .'|'.$access;
-    }
-
-    /**
-     * A sentinel's answer as [host, port], or null when it names no usable master.
-     *
-     * An empty host or an illegal port would only fail later, inside the client, so it counts as no master known.
-     *
-     * @return array{0: string, 1: int}|null
-     */
-    private static function usableAddress(mixed $address): ?array
-    {
-        if (! is_array($address) || ! isset($address[0], $address[1])
-            || ! is_scalar($address[0]) || ! is_numeric($address[1])) {
-            return null;
-        }
-
-        $host = (string) $address[0];
-        $port = (int) $address[1];
-
-        return $host === '' || $port < 1 || $port > 65535 ? null : [$host, $port];
     }
 
     /**
