@@ -1204,6 +1204,31 @@ final class PhpRedisSentinelConnectorTest extends TestCase
     }
 
     /**
+     * A check may take one `sentinel_timeout` in all, so connections that differ in it do not share one: the first
+     * opened would decide how long the others wait.
+     */
+    public function test_connections_with_different_sentinel_timeouts_check_the_master_apart(): void
+    {
+        $answersAfterMs = 0;
+        $answer = function () use (&$answersAfterMs): array {
+            $this->clock->advance($answersAfterMs);
+
+            return ['10.0.0.9', '6379'];
+        };
+        $connector = $this->connector(['s1:26379' => $answer, 's2:26379' => $answer, 's3:26379' => $answer]);
+        $config = $this->config('s1:26379,s2:26379,s3:26379');
+
+        $connector->connect(['sentinel_timeout' => 2.0] + $config, []);
+        $quick = $connector->connect(['sentinel_timeout' => 0.1] + $config, []);
+        $this->forgetRecordings();
+        $answersAfterMs = 80;
+        $this->clock->advance(1000);
+
+        $this->follow($quick)($quick->client());
+        $this->assertSame([0.1, 0.02], $this->sentinelTimeouts, 'two sentinels, within its own 0.1 s');
+    }
+
+    /**
      * The connections of a process ask once for all of them, and those opened later start on the new master. The first
      * sentinel is down.
      */
