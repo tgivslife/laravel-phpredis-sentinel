@@ -8,8 +8,6 @@ use ErrorException;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 use RedisException;
-use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
-use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
@@ -20,19 +18,8 @@ use Throwable;
 /**
  * The failover retry budget, and the one definition of what "the master moved" looks like.
  *
- * {@see PhpRedisSentinelConnector} runs opening a connection through it and {@see PhpRedisSentinelConnection} every command.
- * Opening needs it too: php-fpm rebuilds every connection per request, so a request that arrives during an election
- * fails while connecting and never reaches the command loop.
- *
- * `attempts` caps the re-runs and `deadlineMs` the wall clock. The deadline is the bound that matters, since one
- * attempt against a dead master can cost a connect timeout, a read timeout, phpredis' own retries and a sweep of every sentinel.
- * It is one instant ({@see RecoveryDeadline}), moved later only by an operation's expected wait ({@see self::run()}).
- *
- * Once it has passed, no package-controlled work starts: no attempt, rediscovery, sentinel probe or client setup stage.
- * Socket waits are cut to what is left, except in blocking operations: a subscription has no deadline
- * ({@see self::forBlockingOperations()}), and a blocking pop's deadline moves by its wait: only its headroom is cut.
- * It cannot cut a wait already under way, or work inside phpredis (DNS, TCP and TLS setup, its own reconnects and backoff),
- * so a recovery can end after the deadline; by how much has not been measured, and no maximum is promised.
+ * Opening a connection runs through it, and every command. Once the deadline has passed, the package starts nothing
+ * new, but a wait already under way is not cut short.
  *
  * @internal
  */
@@ -42,23 +29,7 @@ class SentinelRetryPolicy
      * Message fragments that mean "the master is gone: rediscover and retry", matched case-insensitively on a
      * RedisException or an ErrorException.
      *
-     * Includes every fragment Laravel's PhpRedisConnection::command() recovers from, since the connection bypasses
-     * that loop, except the RedisCluster-only `Error processing response from Redis node` and `Can't communicate with
-     * any node in the cluster`.
-     *
-     * `instance state changed` is the `UNBLOCKED` error a demoted master gives its blocked clients.
-     * `actively refused` and `did not properly respond` are how Windows words a refused and an unanswered connect.
-     * On Linux the C library words them: an unanswered connect is `connection timed out` on glibc (Debian) and
-     * `operation timed out` on musl (Alpine), an unreachable host `no route to host` and `host is unreachable`.
-     * `handshake timed out` is PHP's, for a server that accepts a TLS connection and then hangs. One that closes it
-     * reads `Failed to enable crypto`, left out: it names no cause, and a refused TLS setup reads the same.
-     * `bytes failed with errno=` is PHP's too, for a send that failed, whatever the cause: `Resource temporarily
-     * unavailable` from a server that hangs and stops reading. A server does not run a command it got half of.
-     * `:bad length` is OpenSSL's, for a send on a TLS socket where a longer one was cut off, which PHP did not report.
-     *
-     * `NOREPLICAS` is left out on purpose: after a failover the new master refuses writes with it until a replica has
-     * synced, which can outlast any budget, so retrying would only add the deadline to every write. One from a master
-     * that has been replaced is retried, as a {@see MasterMovedException}: the connection asks the sentinels.
+     * Where each comes from, and why NOREPLICAS is not one of them, is in docs/how-it-works.md.
      *
      * @var list<string>
      */
@@ -128,12 +99,8 @@ class SentinelRetryPolicy
     }
 
     /**
-     * A copy for operations that block by design, (p)subscribe so far, keeping the logger and the clock.
-     *
-     * The budget bounds one recovery, but a subscriber's run() lasts as long as the process. So the copy enforces no
-     * deadline, which a long healthy subscription would otherwise have spent before its first failover, and resets
-     * the attempt count after an attempt long enough to have been working, or a subscriber would survive only
-     * `attempts` failovers in its lifetime.
+     * A copy for operations that last as long as the process, which is a subscription: it has no deadline, and counts
+     * the attempts anew after one that had been working.
      */
     public function forBlockingOperations(): self
     {
@@ -141,15 +108,10 @@ class SentinelRetryPolicy
     }
 
     /**
-     * Run an operation, re-running it while its failure looks like a failover, unless it says that the operation may
-     * have run and must not be sent again: see {@see MayHaveRunException}.
+     * Run an operation, re-running it while its failure looks like a failover.
      *
-     * Both callables get the recovery deadline (null when unbounded) to clamp their socket waits to; a rediscovery
-     * that spends it ends the loop. An operation that waits by design (a blocking pop) passes its expected wait:
-     * each attempt's deadline moves later by it, and what an attempt spent, up to that wait, is not recovery time.
-     *
-     * A rediscovery that fails is reported in the next attempt's warning, or in the give-up message, rather than on a
-     * line of its own: one warning per retry.
+     * Both callables get the deadline to clamp their socket waits to. An operation that waits by design, a blocking
+     * pop, passes its expected wait, which does not count as recovery time.
      *
      * @template TResult
      *
@@ -310,8 +272,7 @@ class SentinelRetryPolicy
     }
 
     /**
-     * Whether another attempt, counting the delay before it, would outlive the deadline.
-     * Never without one: blocking operations, whose elapsed time is healthy subscription time, and a budget with no wall-clock bound.
+     * Whether another attempt, counting the delay before it, would outlive the deadline; never without one.
      */
     protected function deadlineWouldPass(?RecoveryDeadline $deadline): bool
     {
@@ -320,9 +281,7 @@ class SentinelRetryPolicy
 
     /**
      * Whether a failed blocking attempt had been working rather than failing to start: it outlived the whole
-     * recovery budget (at least 1 s), so it cannot have been recovery. A misjudgement costs one retry at most.
-     *
-     * Ordinary commands never qualify: one that runs this long and then fails is what the deadline exists to stop.
+     * recovery budget, at least 1 s, so it cannot have been recovery.
      */
     protected function attemptDidWork(int $attemptStartedAt): bool
     {

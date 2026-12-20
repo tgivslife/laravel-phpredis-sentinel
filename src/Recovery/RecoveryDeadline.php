@@ -4,16 +4,12 @@ declare(strict_types=1);
 
 namespace Tgi\LaravelPhpRedisSentinel\Recovery;
 
-use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
 use ValueError;
 
 /**
  * The instant a failover recovery must be over by, on the monotonic clock.
  *
- * An absolute instant, handed down from {@see SentinelRetryPolicy::run()} through rediscovery and into every
- * socket wait, so each phase measures what is left when it starts rather than inheriting a budget computed earlier.
- * Only an operation's expected wait moves it later ({@see self::extendedBy()}).
- * Null in the callbacks' signatures means unbounded: a policy without a deadline, or a blocking operation.
+ * Handed down into every socket wait, so that each measures what is left when it starts. Null means unbounded.
  *
  * @internal
  */
@@ -58,8 +54,7 @@ readonly class RecoveryDeadline
     /**
      * Milliseconds left, never negative.
      *
-     * Rounded down, so it reaches 0 up to a millisecond before the deadline passes: use spent() to test expiry,
-     * and never hand this to phpredis, which gives 0 meanings of its own (clamp() is for socket timeouts).
+     * Rounded down, so it reaches 0 up to a millisecond early: spent() tells whether the deadline has passed.
      */
     public function remainingMs(): int
     {
@@ -72,13 +67,9 @@ readonly class RecoveryDeadline
     }
 
     /**
-     * A socket timeout cut down to what is left, in seconds.
+     * A socket timeout cut down to what is left, in seconds; a negative one, phpredis's no limit, becomes what is left.
      *
-     * A negative value, phpredis's no limit, becomes the remainder outright. Callers do not pass 0, which phpredis
-     * gives meanings of its own (`default_socket_timeout` when connecting, failing at once on a live socket): the
-     * configured timeouts are positive, and a client's own read timeout goes through {@see ReadTimeout::effective()}.
-     * Never zero on the way out, for the same reason: a spent deadline yields the minimum,
-     * and callers that must not start work on a spent deadline check spent() first.
+     * Never 0, to which phpredis gives meanings of its own.
      */
     public function clamp(float $configuredSeconds): float
     {
