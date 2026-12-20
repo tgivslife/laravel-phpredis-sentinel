@@ -198,7 +198,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     public function command($method, array $parameters = [])
     {
         $name = strtolower($method);
-        $mode = in_array($name, ['exec', 'discard'], true) && ! $this->clientIsStale ? $this->client->getMode() : Redis::ATOMIC;
+        $mode = in_array($name, ['exec', 'discard'], true) ? $this->client->getMode() : Redis::ATOMIC;
 
         return match (true) {
             $mode === Redis::MULTI => $this->endTransaction($method, $parameters),
