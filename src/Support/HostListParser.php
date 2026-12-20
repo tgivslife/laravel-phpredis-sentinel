@@ -49,12 +49,7 @@ readonly class HostListParser
     /**
      * Split one `host`, `host:port`, `[v6]` or `[v6]:port` entry.
      *
-     * An IPv6 literal holds colons of its own, so only brackets (RFC 3986) can set a port after one.
-     * Unbracketed, an entry with more than one colon must be an IPv6 address, on the default port; anything else,
-     * such as a doubled port, is a typo. Split on its last colon, `fd00::1` would become host `fd00:` on port 1.
-     * Bracketed content with a colon must be an IPv6 address too, so a port put inside the brackets is refused;
-     * without one it is a host name, as in `[redis-sentinel]`.
-     * The brackets are stripped, since phpredis adds them back to a host that contains a colon.
+     * A port after an IPv6 address needs brackets (RFC 3986). They are stripped, since phpredis adds them back.
      *
      * @return array{0: string, 1: int}
      *
@@ -141,7 +136,7 @@ readonly class HostListParser
     /**
      * Validate the port half of a host entry.
      *
-     * A typo must not fall back to the default port silently, which turns "wrong port" into "mysteriously unreachable host" much later.
+     * A typo must not fall back to the default port, which would turn it into an unreachable host much later.
      *
      * @throws SentinelConfigurationException When a port is present but is not a legal TCP port.
      */

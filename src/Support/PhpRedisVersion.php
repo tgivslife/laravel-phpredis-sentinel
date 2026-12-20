@@ -9,9 +9,7 @@ use RuntimeException;
 /**
  * The phpredis a Sentinel connection needs, checked when one opens rather than left to Composer.
  *
- * Composer enforces `ext-redis` only when it installs, not at all after `--ignore-platform-reqs` or in an image whose
- * extensions differ from the one that installed the dependencies, and its runtime check covers the PHP version alone
- * by default (`platform-check: php-only`). The package is written and tested against the minimum and later only.
+ * Composer checks `ext-redis` only when it installs, which may be in another image, or not at all.
  *
  * @internal
  */

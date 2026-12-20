@@ -7,13 +7,9 @@ namespace Tgi\LaravelPhpRedisSentinel\Support;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 
 /**
- * Reads a Sentinel connection's settings: the one place their types and defaults are checked. It also defines which
- * `sentinel_` keys are the package's, and refuses one wherever the package does not read it. A `retry_` key that is no
- * setting is refused only on a Sentinel connection.
+ * Reads a Sentinel connection's settings, the one place where their types, names and defaults are checked.
  *
- * A scalar is cast as PHP casts it, unless the reader states a stricter rule; anything else is refused, naming the setting.
- * Socket waits are seconds and may be fractional, as phpredis takes them; the recovery budget and the check interval
- * are whole milliseconds, as phpredis's `retry_interval` and Sentinel's own timing settings are.
+ * Socket waits are seconds, as phpredis takes them; the retry settings and the check interval are whole milliseconds.
  *
  * @internal
  */
@@ -112,8 +108,7 @@ class ConnectionSettings
      * The `command_retries` setting, Laravel's own: how many times a write that may have run is sent again, 0 when it
      * is not set.
      *
-     * It does not bound the other retries, which `retry_attempts` does. Inside `options` it is not read, as on a
-     * standalone connection: only a Cluster connection reads it there.
+     * Not read inside `options`, as on Laravel's standalone connections.
      *
      * @param  array<array-key, mixed>  $config
      *
@@ -317,10 +312,7 @@ class ConnectionSettings
 
     /**
      * Ensure every `retry_` key on a Sentinel connection is a retry setting: a misspelled `retry_attempts => 0` would
-     * otherwise go on retrying without a word.
-     *
-     * Laravel's own `retry_interval`, which it passes to phpredis, is one too. Compared with the exact case, as the
-     * Sentinel settings are.
+     * otherwise go on retrying without a word. Laravel's own `retry_interval` is one too.
      *
      * @param  array<array-key, mixed>  $config
      *
