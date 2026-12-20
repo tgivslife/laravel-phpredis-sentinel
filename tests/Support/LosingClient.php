@@ -37,6 +37,9 @@ use Throwable;
  * one phpredis finds before it sends the call, unless `$sent` says that only the reply was lost, which can read the
  * same. An error reply, a late reply and a send cut off midway have sent something.
  *
+ * It counts the bytes it has received too. phpredis raises each refused command of a pipeline with the one before it as
+ * previous, so an error reply counts as the whole chain, and `$received` as the other replies that came with it.
+ *
  * Clients given one log (`$log`) append each network call to it, with themselves, the failing call included, so the
  * order of calls across a client and its replacement shows.
  */
@@ -61,6 +64,11 @@ final class LosingClient
      * How many bytes every call counts as.
      */
     private const int CALL_BYTES = 21;
+
+    /**
+     * How many bytes every reply that is not an error counts as.
+     */
+    private const int REPLY_BYTES = 5;
 
     /**
      * Every call, in order, lower-cased.
@@ -117,6 +125,11 @@ final class LosingClient
     private int $bytesSent = 0;
 
     /**
+     * How many bytes it has received, over every socket it had.
+     */
+    private int $bytesReceived = 0;
+
+    /**
      * @param  Throwable|null  $failure  What the first network call throws; null for a client that never fails.
      * @param  string|null  $failAt  Fail the first call to this method instead of the first network call.
      * @param  bool  $errorReply  Whether the failure is an error reply, leaving the socket open and the mode as it was.
@@ -130,6 +143,7 @@ final class LosingClient
      * @param  float  $takes  How long the call that fails takes, in seconds.
      * @param  float  $readTimeout  The read timeout the client reports, in seconds.
      * @param  bool  $sent  Whether the call was sent before the connection was lost, so that the server may run it.
+     * @param  int  $received  How many bytes of other replies came with an error reply.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -143,6 +157,7 @@ final class LosingClient
         private readonly float $takes = 0.0,
         private readonly float $readTimeout = 2.0,
         private readonly bool $sent = false,
+        private readonly int $received = 0,
     ) {}
 
     /**
@@ -192,6 +207,7 @@ final class LosingClient
         }
 
         $this->bytesSent += $bytes;
+        $this->bytesReceived += $bytes === 0 ? 0 : self::REPLY_BYTES;
         $this->connected = true;
 
         $reply = match ($method) {
@@ -232,7 +248,7 @@ final class LosingClient
             'getmode' => $this->mode,
             'isconnected' => $this->connected,
             'getlasterror' => $this->lastError,
-            'gettransferredbytes' => [$this->bytesSent, 0],
+            'gettransferredbytes' => [$this->bytesSent, $this->bytesReceived],
             'gethost' => '10.0.0.9',
             'getport' => 6379,
             default => true,
@@ -256,6 +272,11 @@ final class LosingClient
             $this->connected = false;
         } elseif ($failure instanceof RedisException) {
             $this->lastError = $failure->getMessage();
+            $this->bytesReceived += $this->received;
+
+            for ($refusal = $failure; $refusal !== null; $refusal = $refusal->getPrevious()) {
+                $this->bytesReceived += strlen("-{$refusal->getMessage()}\r\n");
+            }
         } elseif (str_contains($failure->getMessage(), 'bytes failed with errno=')) {
             $this->broken = true;
         }

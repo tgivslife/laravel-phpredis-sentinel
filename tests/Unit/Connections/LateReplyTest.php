@@ -285,6 +285,7 @@ final class LateReplyTest extends TestCase
 
     /**
      * A connection on the given client, whose rediscoveries hand out the replacement; without one, no sentinel answers.
+     * It may send again what may have run, as a command whose reply comes late may have.
      */
     private function connection(LosingClient $client, ?LosingClient $replacement = null, int $attempts = 3, bool $named = false): PhpRedisSentinelConnection
     {
@@ -295,7 +296,7 @@ final class LateReplyTest extends TestCase
 
                 return $replacement ?? throw new SentinelDiscoveryException('No sentinel answered');
             },
-            [],
+            ['command_retries' => $attempts],
             new SentinelRetryPolicy($this->logger, $attempts, 0, 0, clock: new FakeClock),
             $this->logger,
             $named,

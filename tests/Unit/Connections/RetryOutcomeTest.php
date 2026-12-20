@@ -20,6 +20,8 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
  * A retry runs the operation again, so its warning says whether the failed attempt may have run already. phpredis can
  * word both the same, so the connection goes by what was sent. Each case was measured on a real server, which counted
  * what it ran.
+ *
+ * The connections here may send again what may have run: CommandRetriesTest is about the ones that may not.
  */
 final class RetryOutcomeTest extends TestCase
 {
@@ -103,14 +105,18 @@ final class RetryOutcomeTest extends TestCase
             new LosingClient(new ErrorException('Redis::exec(): '.self::CUT_OFF), 'exec', errorReply: true),
             'pipeline may have run',
         ];
-        yield 'refused, maybe by a master demoted after its first commands' => [
-            new LosingClient(new RedisException(self::DEMOTED), 'exec', errorReply: true),
+        yield 'refused by a master demoted after its first command' => [
+            new LosingClient(new RedisException(self::DEMOTED), 'exec', errorReply: true, received: 4),
             'pipeline may have run',
+        ];
+        yield 'refused whole' => [
+            new LosingClient(new RedisException(self::DEMOTED, previous: new RedisException(self::DEMOTED)), 'exec', errorReply: true),
+            'pipeline did not run',
         ];
     }
 
     #[DataProvider('failedPipelines')]
-    public function test_a_pipeline_may_have_run_in_part_once_any_of_it_was_sent(LosingClient $client, string $outcome): void
+    public function test_a_pipeline_may_have_run_in_part_once_any_of_it_was_sent_unless_all_of_it_was_refused(LosingClient $client, string $outcome): void
     {
         $this->connection($client)->pipeline(static function (object $pipeline): void {
             $pipeline->incr('runs');
@@ -256,7 +262,7 @@ final class RetryOutcomeTest extends TestCase
      */
     public function test_an_attempt_left_without_a_client_did_not_run_though_the_one_before_it_may_have(): void
     {
-        $refused = new LosingClient(new RedisException('NOREPLICAS Not enough good replicas to write.'), 'exec', errorReply: true);
+        $refused = new LosingClient(new RedisException('NOREPLICAS Not enough good replicas to write.'), 'exec', errorReply: true, received: 4);
         $connection = $this->connection($refused, [
             new LosingClient(null), // Answers whether the master has moved.
             new RedisException('Connection refused'),
@@ -349,7 +355,7 @@ final class RetryOutcomeTest extends TestCase
 
                 return $client instanceof LosingClient ? $client : throw $client;
             },
-            [],
+            ['command_retries' => $attempts],
             new SentinelRetryPolicy($this->logger, $attempts, 0, 0, clock: new FakeClock),
             $this->logger,
             $named,

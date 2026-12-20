@@ -140,7 +140,8 @@ final class SentinelRetryPolicy
     }
 
     /**
-     * Run an operation, re-running it while its failure looks like a failover.
+     * Run an operation, re-running it while its failure looks like a failover, unless it says that the operation may
+     * have run and must not be sent again: see {@see MayHaveRunException}.
      *
      * Both callables get the recovery deadline (null when unbounded) to clamp their socket waits to; a rediscovery
      * that spends it ends the loop. An operation that waits by design (a blocking pop) passes its expected wait:
@@ -159,7 +160,7 @@ final class SentinelRetryPolicy
      * @param  (callable(): string)|null  $outcome  Says, for the warning, whether the attempt that failed may have run.
      * @return TResult The first successful result.
      *
-     * @throws SentinelFailoverException When the attempt budget or the deadline is spent.
+     * @throws SentinelFailoverException When the attempt budget or the deadline is spent, or at a MayHaveRunException.
      * @throws Throwable Anything that is not failover-class, propagated untouched.
      */
     public function run(
@@ -196,7 +197,8 @@ final class SentinelRetryPolicy
 
                 $elapsedMs = $this->elapsedMs($startedAt);
 
-                if (RetrySuppression::active() || $attempts >= $this->attempts || $this->deadlineWouldPass($deadline)) {
+                if ($exception instanceof MayHaveRunException
+                    || RetrySuppression::active() || $attempts >= $this->attempts || $this->deadlineWouldPass($deadline)) {
                     throw $this->exhausted($context, $attempts, $elapsedMs, $exception, $rediscoveryFailure);
                 }
 

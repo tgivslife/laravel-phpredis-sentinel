@@ -56,8 +56,7 @@ final class BlockingReadsTest extends HorizonTestCase
 
         // As on Laravel's own connection: a worker finishes its pop and then its sleep of three seconds, which the
         // signal cuts short unless it came during the pop, and the supervisor and the master each look once a second.
-        $limit = $blockFor === null ? 4.0 : $blockFor + 3 + 4.0;
-        $this->assertLessThan($limit, (hrtime(true) - $told) / 1e9, 'a worker ends once its pop returns');
+        $this->assertLessThan(($blockFor ?? 0) + 3 + 4.0, (hrtime(true) - $told) / 1e9, 'a worker ends once its pop returns');
 
         $this->assertSame(['first', 'second'], $this->horizon->ran());
         $this->assertSame([], $this->horizon->logged());

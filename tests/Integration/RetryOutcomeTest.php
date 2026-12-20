@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
 use Closure;
+use Illuminate\Queue\RedisQueue;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Redis;
+use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
+use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
- * Each retry's warning says whether the attempt that failed may have run, held here against what the master ran: every
- * attempt that reaches it adds one to a counter.
+ * Whether an attempt that failed may have run, held here against what the master ran: every attempt that reaches it
+ * adds one to a counter. A write that may have run is raised, unless `command_retries` says to send it again, and each
+ * retry's warning says which it was.
  *
  * A write cut off midway is in MidWriteResetTest, HungMasterWriteTest and TlsTest, and a refusal in
  * ControlledFailoverTest.
@@ -52,13 +56,96 @@ final class RetryOutcomeTest extends IntegrationTestCase
      * @param  Closure(PhpRedisSentinelConnection, string): mixed  $operation
      */
     #[DataProvider('operationsWithALostReply')]
-    public function test_an_operation_whose_reply_is_lost_may_have_run_and_runs_again(Closure $operation, string $name): void
+    public function test_an_operation_whose_reply_is_lost_may_have_run_and_is_raised(Closure $operation, string $name): void
     {
         $connection = $this->sentinelConnection(['read_timeout' => 0.4]);
+
+        try {
+            $operation($connection, self::SLOW_THE_FIRST_TIME);
+            $this->fail('Expected the operation to be raised.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertStringContainsString("{$name} may have run, so it was not sent again: ", $exception->getMessage());
+        }
+
+        $this->waitForTheMasterToAnswer();
+        $this->assertSame('1', $connection->get('runs'), 'ran once');
+        $this->assertSame([], $this->logger->warnings(), 'nothing was retried, the read after it included');
+    }
+
+    /**
+     * @param  Closure(PhpRedisSentinelConnection, string): mixed  $operation
+     */
+    #[DataProvider('operationsWithALostReply')]
+    public function test_with_command_retries_an_operation_whose_reply_is_lost_runs_again(Closure $operation, string $name): void
+    {
+        $connection = $this->sentinelConnection(['read_timeout' => 0.4, 'command_retries' => 1]);
 
         $operation($connection, self::SLOW_THE_FIRST_TIME);
 
         $this->assertSame('2', Servers::node(Servers::MASTER)->get('runs'), 'ran twice');
+        $this->assertOneWarningSays("{$name} may have run");
+    }
+
+    /**
+     * A job pushed while the master is too busy to answer: it is queued once the master gets to it, and once only.
+     */
+    public function test_a_job_pushed_to_a_master_too_busy_to_answer_is_raised_and_queued_once(): void
+    {
+        $connection = $this->sentinelConnection(['read_timeout' => 0.4]);
+        $queue = new RedisQueue($this->application()->make('redis'));
+        $queue->setContainer($this->application());
+        $this->assertTrue($connection->ping());
+
+        $this->keepTheMasterBusy();
+
+        try {
+            $queue->push('Handler@handle');
+            $this->fail('Expected the push to be raised.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertStringContainsString('eval may have run, so it was not sent again: ', $exception->getMessage());
+        }
+
+        $this->waitForTheMasterToAnswer();
+        Servers::waitUntil(static fn (): bool => $queue->size() > 0, 2, 'the master to get to the push');
+        $this->assertSame(1, $queue->size());
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection): mixed, mixed, string}>
+     */
+    public static function operationsThatDoNoHarmTwice(): iterable
+    {
+        // the operation, its reply, what it is called in the warning
+        yield 'a read' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->zrevrangebyscore('scores', '+inf', '-inf'), ['member'], 'zrevrangebyscore'];
+        yield 'a page of a scan' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->zscan('scores', null), [0, ['member' => 1.0]], 'zscan'];
+        yield 'a pop that blocks' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->blpop('jobs', 1), ['jobs', 'job'], 'blpop'];
+        yield 'a pipeline that can run twice' => [
+            static fn (PhpRedisSentinelConnection $c): mixed => $c->idempotentPipeline(static function (Redis $pipeline): void {
+                $pipeline->setex('k', 10, 'v');
+                $pipeline->get('k');
+            }, atomic: true),
+            [true, 'v'],
+            'pipeline',
+        ];
+    }
+
+    /**
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $operation
+     */
+    #[DataProvider('operationsThatDoNoHarmTwice')]
+    public function test_an_operation_that_does_no_harm_twice_is_sent_again_whatever_became_of_it(Closure $operation, mixed $reply, string $name): void
+    {
+        // Long enough for a pop to fail too, whose read timeout comes on top of its own.
+        $connection = $this->sentinelConnection(['read_timeout' => 0.4, 'retry_delay' => 1000]);
+        $connection->zadd('scores', 1, 'member');
+
+        $this->keepTheMasterBusy(seconds: 2.0);
+        $sent = hrtime(true);
+        $pusher = $this->inBackground("\$redis->rpush('jobs', 'job', 'job');");
+
+        $this->assertEquals($reply, $operation($connection));
+        $this->assertGreaterThan(1.0, (hrtime(true) - $sent) / 1e9);
+        $this->assertBackgroundSucceeded($pusher);
         $this->assertOneWarningSays("{$name} may have run");
     }
 
@@ -110,6 +197,34 @@ final class RetryOutcomeTest extends IntegrationTestCase
 
         $this->assertSame('1', Servers::node(Servers::MASTER)->get('runs'), 'ran once');
         $this->assertOneWarningSays("{$name} did not run");
+    }
+
+    /**
+     * Keep the master from answering anyone, as a slow script or KEYS on a large database does.
+     */
+    private function keepTheMasterBusy(float $seconds = 0.9): void
+    {
+        $other = Servers::node(Servers::MASTER);
+        $other->setOption(Redis::OPT_READ_TIMEOUT, 0.1);
+
+        try {
+            $other->eval('local start = os.clock() while os.clock() - start < tonumber(ARGV[1]) do end', [(string) $seconds], 0);
+        } catch (RedisException) {
+            return;
+        }
+
+        $this->fail('Expected the script to outlast the read timeout.');
+    }
+
+    private function waitForTheMasterToAnswer(): void
+    {
+        Servers::waitUntil(static function (): bool {
+            try {
+                return Servers::node(Servers::MASTER)->ping() === true;
+            } catch (RedisException) {
+                return false;
+            }
+        }, 5, 'the master to answer again');
     }
 
     private function assertOneWarningSays(string $outcome): void

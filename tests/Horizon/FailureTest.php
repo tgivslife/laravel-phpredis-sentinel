@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Horizon;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use RedisException;
 use RuntimeException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\HorizonApplication;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
@@ -32,6 +33,12 @@ final class FailureTest extends HorizonTestCase
      * Horizon starts a worker that ended twice in a row only after a minute.
      */
     private const float RESTART_SECONDS = 90;
+
+    /**
+     * Longer than the default `read_timeout`, 2 s, and shorter than that and a retry's together. The sentinels take a
+     * master for dead only after five seconds.
+     */
+    private const float BUSY_SECONDS = 3.5;
 
     /**
      * @return iterable<string, array{array<string, string>}>
@@ -129,6 +136,45 @@ final class FailureTest extends HorizonTestCase
     }
 
     /**
+     * A master too busy to answer within the read timeout, behind a slow script say, gets to Horizon's record of a
+     * dispatch later, and it may have been written then. It comes before the job is queued and can be written twice, so
+     * `command_retries` lets the dispatch go on, and the job is queued once.
+     */
+    public function test_with_command_retries_a_dispatch_to_a_master_too_busy_to_answer_goes_on_and_runs_once(): void
+    {
+        $this->start(['REDIS_COMMAND_RETRIES' => '1']);
+        $processes = $this->horizon->processIds();
+
+        $this->waitForStatus('completed', $this->dispatchToABusyMaster('during') + $this->dispatch(['after']));
+
+        $this->assertEqualsCanonicalizing(['during', 'after'], $this->horizon->ran());
+        $this->assertNothingReserved();
+        $this->assertSame($processes, $this->horizon->processIds());
+        $this->assertStringContainsString('Redis sentinel connection [horizon]: retryable failure', implode("\n", $this->horizon->logged()));
+        $this->assertStringContainsString(', pipeline may have run, ', implode("\n", $this->horizon->logged()));
+        $this->assertSame([], $this->horizon->logged('ERROR'));
+    }
+
+    /**
+     * Without the setting the dispatch is raised, before its job is queued.
+     */
+    public function test_without_command_retries_a_dispatch_to_a_master_too_busy_to_answer_is_raised_and_queues_nothing(): void
+    {
+        $failure = null;
+
+        try {
+            $this->dispatchToABusyMaster('during');
+        } catch (RuntimeException $exception) {
+            $failure = $exception->getMessage();
+        }
+
+        $this->assertStringContainsString('pipeline may have run, so it was not sent again', (string) $failure);
+
+        Servers::waitUntil($this->masterAnswers(...), self::BUSY_SECONDS, 'the master to answer again');
+        $this->assertNothingReserved();
+    }
+
+    /**
      * @return iterable<string, array{string}>
      */
     public static function waysToEnd(): iterable
@@ -209,6 +255,47 @@ final class FailureTest extends HorizonTestCase
         Servers::waitUntil(fn (): bool => array_diff($names, $this->horizon->ran()) === [], self::JOB_SECONDS, 'the jobs to run');
 
         return $ids;
+    }
+
+    /**
+     * Queue a job from a process that has its connections open already, as a running application does, when the master
+     * has just become too busy to answer anyone within the read timeout. Returns the job's ID by its name.
+     *
+     * @return array<string, string>
+     */
+    private function dispatchToABusyMaster(string $name): array
+    {
+        $id = $this->horizon->run(sprintf(
+            <<<'PHP'
+                app('queue')->size();
+                app('redis')->connection('horizon')->ping();
+
+                $other = new Redis;
+                $other->connect(%s, %d, 1, null, 0, 0.1);
+
+                try {
+                    $other->eval('local start = os.clock() while os.clock() - start < %F do end');
+                } catch (RedisException) {
+                    return app('queue')->push(new App\Jobs\RecordRun(%s));
+                }
+                PHP,
+            var_export(Servers::HOST, true),
+            Servers::MASTER,
+            self::BUSY_SECONDS,
+            var_export($name, true),
+        ));
+        $this->assertIsString($id);
+
+        return [$name => $id];
+    }
+
+    private function masterAnswers(): bool
+    {
+        try {
+            return Servers::node(Servers::MASTER)->ping() === true;
+        } catch (RedisException) {
+            return false;
+        }
     }
 
     /**

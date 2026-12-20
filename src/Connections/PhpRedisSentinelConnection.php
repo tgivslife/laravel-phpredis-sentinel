@@ -16,9 +16,11 @@ use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MasterMovedException;
+use Tgi\LaravelPhpRedisSentinel\Recovery\MayHaveRunException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
+use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
 use Throwable;
 
@@ -31,8 +33,9 @@ use Throwable;
  * A blocking pop waits out its own timeout (without one, in slices of the read timeout) instead of failing at the read timeout.
  * A failover-class error reply that phpredis leaves behind an empty reply, such as READONLY, is retried too.
  *
- * A retry may repeat work: a write whose reply was lost, a whole pipeline, or the keys a scan already returned.
- * Its warning says whether the failed attempt may have run: see mayHaveRun().
+ * A write that may have run, its reply lost, is raised rather than sent again, unless `command_retries` allows it. What
+ * does no harm twice is sent again either way, and a scan may return keys it already returned.
+ * A retry's warning says whether the failed attempt may have run: see mayHaveRun().
  *
  * Nothing is retried inside a transaction, pipeline or WATCH opened by hand: the retry would run on a new client,
  * outside it. The failure is raised as phpredis raised it, and the next operation rebuilds the client.
@@ -45,6 +48,74 @@ use Throwable;
  */
 final class PhpRedisSentinelConnection extends PhpRedisConnection
 {
+    /**
+     * The commands that may be sent again though they may have run: Laravel's, the other reads, and those that only
+     * concern the connection, which a retry makes anew.
+     *
+     * The reads are the commands Redis flags as read-only. A command that also has subcommands that write, such as
+     * CONFIG, is left out, as are scripts and raw commands: the connection cannot tell what they do.
+     *
+     * @var list<string>
+     */
+    protected const array RETRYABLE_COMMANDS = [
+        ...parent::RETRYABLE_COMMANDS,
+        'command',
+        'echo',
+        'eval_ro',
+        'evalsha_ro',
+        'expiretime',
+        'fcall_ro',
+        'georadius_ro',
+        'georadiusbymember_ro',
+        'getwithmeta',
+        'hexpiretime',
+        'hgetwithmeta',
+        'hpexpiretime',
+        'hpttl',
+        'hrandfield',
+        'hscan',
+        'httl',
+        'info',
+        'lastsave',
+        'lcs',
+        'multi',
+        'object',
+        'pexpiretime',
+        'pfcount',
+        'pubsub',
+        'role',
+        'scan',
+        'select',
+        'sintercard',
+        'sort_ro',
+        'sscan',
+        'touch',
+        'unwatch',
+        'vcard',
+        'vdim',
+        'vemb',
+        'vgetattr',
+        'vinfo',
+        'vismember',
+        'vlinks',
+        'vrandmember',
+        'vrange',
+        'vsim',
+        'watch',
+        'xread',
+        'zdiff',
+        'zinter',
+        'zintercard',
+        'zrandmember',
+        'zrangebylex',
+        'zrangebyscore',
+        'zrevrange',
+        'zrevrangebylex',
+        'zrevrangebyscore',
+        'zscan',
+        'zunion',
+    ];
+
     /**
      * The blocking pops, and the argument each takes its timeout in: an index, or -1 for the last argument.
      *
@@ -284,7 +355,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * {@inheritdoc}
      *
      * The package's own, not Laravel's, which retries opening and rebuilds the client from the cached address after
-     * a failed EXEC: its recovery hooks are never reached. A retry re-runs the whole pipeline.
+     * a failed EXEC: its recovery hooks are never reached. A retry re-runs the whole pipeline, unless it may have run
+     * in part: what the callback queues goes to phpredis directly, so one that only reads counts as a write.
      *
      * Without a callback, the client is handed back in pipeline mode; one sent on phpredis directly is checked at the
      * connection's next operation: see reclaimHandedOut().
@@ -297,7 +369,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     #[\Override]
     public function pipeline(?callable $callback = null)
     {
-        return $this->retryOnFailure(fn () => $this->runOpened($this->client->pipeline(), $callback, pipelined: true), 'pipeline');
+        return $this->runPipeline($callback);
     }
 
     /**
@@ -324,7 +396,8 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * GET each key in one pipeline, sent through pipeline(), and answer the replies in the keys' order.
+     * GET each key in one pipeline, sent as pipeline() sends it, and answer the replies in the keys' order. It only
+     * reads, so it is sent again though it may have run.
      *
      * Replaces Laravel's, which RedisStore's manyViaPipeline() calls for a tagged cache's many(), and which recovers
      * through Laravel's own retry and rebuild instead of the package's loop. `$rest` takes any parameter a later
@@ -338,20 +411,20 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     public function getManyViaPipeline(array $keys, mixed ...$rest)
     {
         // Untyped, as the client is.
-        return $this->pipeline(static function ($pipeline) use ($keys): void {
+        return $this->runPipeline(static function ($pipeline) use ($keys): void {
             foreach ($keys as $key) {
                 $pipeline->get($key);
             }
-        });
+        }, repeatable: true);
     }
 
     /**
-     * Run the callback in one pipeline, sent through pipeline(), inside MULTI and EXEC when atomic, and answer the
+     * Run the callback in one pipeline, sent as pipeline() sends it, inside MULTI and EXEC when atomic, and answer the
      * replies; atomic, the EXEC reply alone, which holds the results of the commands in the transaction.
      *
      * Replaces Laravel's, which RedisStore's putMany(), foreverMany() and forgetManyKeys() use, for the same reasons
      * as getManyViaPipeline(). As under Laravel's, the callback may run more than once: a retry sends the whole
-     * pipeline again.
+     * pipeline again, and its commands can safely run twice, so that it may have run does not hold a retry back.
      *
      * @param  bool  $atomic  Whether to wrap the commands in MULTI and EXEC.
      * @param  mixed  ...$rest  Ignored.
@@ -361,7 +434,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     public function idempotentPipeline(callable $callback, bool $atomic = false, mixed ...$rest)
     {
         // Untyped, as the client is.
-        $results = $this->pipeline(static function ($pipeline) use ($callback, $atomic): void {
+        $results = $this->runPipeline(static function ($pipeline) use ($callback, $atomic): void {
             if ($atomic) {
                 $pipeline->multi();
             }
@@ -371,7 +444,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             if ($atomic) {
                 $pipeline->exec();
             }
-        });
+        }, repeatable: true);
 
         return $atomic && is_array($results) ? end($results) : $results;
     }
@@ -462,6 +535,24 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
+     * Run a pipeline through the retry loop; without a callback, hand it back open.
+     *
+     * @param  (callable(Redis): mixed)|null  $callback
+     * @param  bool  $repeatable  Whether its commands can safely run twice.
+     * @return Redis|array<array-key, mixed>|false
+     *
+     * @phpstan-return ($callback is null ? Redis : array<array-key, mixed>|false)
+     */
+    private function runPipeline(?callable $callback, bool $repeatable = false)
+    {
+        return $this->retryOnFailure(
+            fn () => $this->runOpened($this->client->pipeline(), $callback, pipelined: true),
+            'pipeline',
+            repeatable: $repeatable,
+        );
+    }
+
+    /**
      * Open transaction()'s MULTI, which phpredis sends at once, or only queues inside a pipeline.
      *
      * A MULTI that fails to open because a WATCH was lost with the connection is let through: retrying it would open
@@ -524,7 +615,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             self::runCallback($opened, $callback);
 
             if (! $pipelined) {
-                $this->sentBeforeExec = self::bytesSent($opened);
+                $this->sentBeforeExec = self::transferredBytes($opened)[0];
             }
 
             $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
@@ -638,7 +729,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 $this->giveUpOutOfStep($client);
                 $this->leaveUnfinished($subscription);
             }
-        }, policy: $this->retryPolicy->forBlockingOperations());
+        }, policy: $this->retryPolicy->forBlockingOperations(), repeatable: true);
     }
 
     /**
@@ -718,6 +809,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run a command through the retry loop: a blocking pop under its own timeout, or in slices without one.
      *
+     * A blocking pop is sent again though it may have run. A crash nearly always finds it waiting, with nothing taken,
+     * so every idle consumer would fail in one. Had it taken an element, that one is lost whether or not it is sent
+     * again, and the next pop takes another: nothing is handed out twice.
+     *
      * @param  array<array-key, mixed>  $parameters
      */
     private function dispatch(string $method, array $parameters): mixed
@@ -725,13 +820,22 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $timeout = $this->blockingTimeout($method, $parameters);
 
         if ($timeout === null || $timeout[1] < 0) {
-            return $this->retryOnFailure(fn () => $this->runCommand($method, $parameters), strtolower($method));
+            return $this->retryOnFailure(
+                fn () => $this->runCommand($method, $parameters),
+                strtolower($method),
+                repeatable: $this->isRetryable($method, $parameters),
+            );
         }
 
         [$position, $wait] = $timeout;
 
         if ($wait > 0) {
-            return $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), strtolower($method), wait: $wait);
+            return $this->retryOnFailure(
+                fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline),
+                strtolower($method),
+                wait: $wait,
+                repeatable: true,
+            );
         }
 
         return $this->popInSlices($method, $parameters, $position);
@@ -805,6 +909,9 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * outside a transaction, and its exec() answers false. A failure that does not come from Redis or phpredis leaves
      * it to the caller.
      *
+     * An operation that may have run, and does harm twice, is sent again `command_retries` times, 0 by default, as by
+     * Laravel's command(), which reads the same setting. Then it is raised, for the caller to decide.
+     *
      * @template TResult
      *
      * @param  callable(?RecoveryDeadline): TResult  $callback  The client operation.
@@ -812,9 +919,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *                                  null for a subscription, which a retry does not repeat.
      * @param  SentinelRetryPolicy|null  $policy  Overrides the connection's budget, for blocking operations.
      * @param  float|null  $wait  A blocking pop's timeout in seconds; null for everything else.
+     * @param  bool  $repeatable  Whether the operation does no harm twice, so that one that may have run is repeated.
      * @return TResult
      *
-     * @throws SentinelFailoverException When the retry budget is spent (the last failure as previous, if any).
+     * @throws SentinelFailoverException When the retry budget is spent, or the operation may have run and must not be
+     *                                   repeated (the last failure as previous, if any).
      * @throws Throwable When the error is not failover-class, or not retried (propagated untouched).
      */
     private function retryOnFailure(
@@ -822,6 +931,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         ?string $operation = null,
         ?SentinelRetryPolicy $policy = null,
         ?float $wait = null,
+        bool $repeatable = false,
     ): mixed {
         $this->reclaimHandedOut();
         $this->followMaster();
@@ -830,10 +940,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $failedOn = null;
         /** @var bool $mayHaveRun */
         $mayHaveRun = false;
+        $repeats = 0;
 
         try {
             return ($policy ?? $this->retryPolicy)->run(
-                function (?RecoveryDeadline $deadline) use ($callback, $operation, $wait, &$failedOn, &$mayHaveRun) {
+                function (?RecoveryDeadline $deadline) use ($callback, $operation, $wait, $repeatable, &$failedOn, &$mayHaveRun, &$repeats) {
                     // Until the client is ready, nothing is sent.
                     $mayHaveRun = false;
 
@@ -841,7 +952,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                     $client = $this->client;
                     $openedByHand = $this->openedByHand();
                     $opensTransaction = $operation === 'transaction';
-                    $sentBefore = self::bytesSent($client);
+                    $bytesBefore = self::transferredBytes($client);
 
                     if ($opensTransaction) {
                         $this->sentBeforeExec = null;
@@ -855,7 +966,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                             : $this->withReadTimeout($readTimeout, $attempt);
                     } catch (Throwable $failure) {
                         $failedOn = $client;
-                        $mayHaveRun = $this->mayHaveRun($client, $failure, $operation, $sentBefore);
+                        $mayHaveRun = $this->mayHaveRun($client, $failure, $operation, $bytesBefore);
 
                         $this->giveUpIfUnanswered($client, $failure);
 
@@ -872,6 +983,11 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                         if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
                             self::bestEffort(fn () => $client->discard());
                             $this->watching = false;
+                        }
+
+                        if ($mayHaveRun && ! $repeatable && $this->retryPolicy->isRetryable($exception)
+                            && $repeats++ >= ConnectionSettings::commandRetries($this->config)) {
+                            throw new MayHaveRunException((string) $operation, $failure);
                         }
 
                         throw $exception;
@@ -904,15 +1020,17 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * RedisException. phpredis logs in again before it sends the command, which counts as bytes sent too.
      *
      * Of a pipeline, the server runs every command it has got: those before the one that was cut off, or that came
-     * first, if the master was demoted in the middle of it and refused the rest. Of a transaction it runs nothing
-     * before the EXEC, and everything then, so a refusal after it comes from a script in it, among commands that ran.
-     * An EXEC the callback sends itself is not seen.
+     * first, if the master was demoted in the middle of it and refused the rest. One it refused whole did not run: see
+     * refusedWhole(). Of a transaction it runs nothing before the EXEC, and everything then, so a refusal after it
+     * comes from a script in it, among commands that ran. An EXEC the callback sends itself is not seen.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
-     * @param  int  $sentBefore  How many bytes it had sent when the attempt began.
+     * @param  array{int, int}  $bytesBefore  How many bytes it had sent and received when the attempt began.
      */
-    private function mayHaveRun($client, Throwable $failure, ?string $operation, int $sentBefore): bool
+    private function mayHaveRun($client, Throwable $failure, ?string $operation, array $bytesBefore): bool
     {
+        [$sentBefore, $receivedBefore] = $bytesBefore;
+
         if ($operation === 'transaction') {
             if ($this->sentBeforeExec === null) {
                 return false;
@@ -922,29 +1040,53 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         $message = $failure->getMessage();
+        [$sent, $received] = self::transferredBytes($client);
 
-        if (self::bytesSent($client) === $sentBefore || str_ends_with($message, 'failed while reconnecting')) {
+        if ($sent === $sentBefore || str_ends_with($message, 'failed while reconnecting')) {
             return false;
         }
 
         return match ($operation) {
-            'pipeline' => true,
+            'pipeline' => ! self::refusedWhole($failure, $received - $receivedBefore),
             'transaction' => ! str_starts_with($message, 'Redis::'),
             default => ! Str::startsWith($message, ['Redis::', ...self::REFUSALS]),
         };
     }
 
     /**
-     * How many bytes phpredis has sent for the client so far, over every socket it had.
+     * Whether the server refused every command of a pipeline, so that none of it ran.
+     *
+     * phpredis raises the refusal of each command, with the one before it as previous. If they make up all it has
+     * received, no command got another reply. One that only read, or a transaction's MULTI, does get one, and the
+     * pipeline then counts as run in part.
+     *
+     * @param  int  $received  How many bytes the attempt has received.
+     */
+    private static function refusedWhole(Throwable $failure, int $received): bool
+    {
+        for ($refusal = $failure; $refusal !== null; $refusal = $refusal->getPrevious()) {
+            if (! Str::startsWith($refusal->getMessage(), self::REFUSALS)) {
+                return false;
+            }
+
+            $received -= strlen("-{$refusal->getMessage()}\r\n");
+        }
+
+        return $received === 0;
+    }
+
+    /**
+     * How many bytes phpredis has sent and received for the client so far, over every socket it had.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     * @return array{int, int}
      */
-    private static function bytesSent($client): int
+    private static function transferredBytes($client): array
     {
-        /** @var array{int, int} $bytes Sent and received, which PHPStan takes for a list of such pairs. */
+        /** @var array{int, int} $bytes PHPStan takes it for a list of such pairs. */
         $bytes = $client->getTransferredBytes();
 
-        return $bytes[0];
+        return $bytes;
     }
 
     /**
@@ -1051,7 +1193,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             }
 
             return $scan($restart ? null : $cursor);
-        }, $method);
+        }, $method, repeatable: true);
     }
 
     /**
@@ -1456,7 +1598,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         while (true) {
             $parameters[$position] = $slice = $this->finiteReadTimeout();
 
-            $result = $this->retryOnFailure(fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline), strtolower($method), wait: $slice);
+            $result = $this->retryOnFailure(
+                fn (?RecoveryDeadline $deadline) => $this->pop($method, $parameters, $deadline),
+                strtolower($method),
+                wait: $slice,
+                repeatable: true,
+            );
 
             if (! self::isEmptyReply($result) || $this->client->getLastError() !== null) {
                 return $result;

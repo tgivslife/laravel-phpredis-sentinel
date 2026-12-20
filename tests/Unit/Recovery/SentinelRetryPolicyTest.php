@@ -12,6 +12,7 @@ use RuntimeException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\Recovery\MayHaveRunException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
@@ -120,6 +121,33 @@ final class SentinelRetryPolicyTest extends TestCase
             'Redis sentinel test: retryable failure (attempt 1/3, 0ms elapsed), set may have run, rediscovering master: Connection lost',
             'Redis sentinel test: retryable failure (attempt 2/3, 0ms elapsed), set did not run, rediscovering master: Connection lost',
         ], $this->logger->warnings());
+    }
+
+    /**
+     * Its message reads like a failover, with the failure's own in it, and there is budget left.
+     */
+    public function test_an_operation_that_may_have_run_and_must_not_be_sent_again_ends_the_loop_at_once(): void
+    {
+        $attempts = 0;
+
+        try {
+            $this->policy()->run(
+                function () use (&$attempts): never {
+                    $attempts++;
+
+                    throw new MayHaveRunException('incr', new RedisException('Connection lost'));
+                },
+                fn (): never => $this->fail('Expected no rediscovery.'),
+                'test',
+            );
+        } catch (SentinelFailoverException $exception) {
+            $this->assertSame(
+                'Redis sentinel test gave up after 0 retries and 0ms: incr may have run, so it was not sent again: Connection lost',
+                $exception->getMessage(),
+            );
+        }
+
+        $this->assertSame([1, []], [$attempts, $this->logger->warnings()]);
     }
 
     public function test_a_give_up_names_the_last_rediscovery_failure(): void

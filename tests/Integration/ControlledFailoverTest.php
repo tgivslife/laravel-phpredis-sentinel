@@ -169,9 +169,8 @@ final class ControlledFailoverTest extends IntegrationTestCase
         $this->assertSame(1, Servers::node($master)->lLen('jobs'), 'pushed once');
         $this->assertCount(count($writes), $this->logger->warnings(), implode("\n", $this->logger->warnings()));
 
-        // Refused, but a pipeline's first commands may have run before the replicas left.
-        foreach (['set did not', 'eval did not', 'pipeline may have', 'transaction did not', 'blpop did not'] as $i => $outcome) {
-            $this->assertStringContainsString(", {$outcome} run, ", $this->logger->warnings()[$i]);
+        foreach (['set', 'eval', 'pipeline', 'transaction', 'blpop'] as $i => $name) {
+            $this->assertStringContainsString(", {$name} did not run, ", $this->logger->warnings()[$i]);
         }
 
         foreach ($connections as $name => $connection) {
@@ -179,7 +178,7 @@ final class ControlledFailoverTest extends IntegrationTestCase
         }
     }
 
-    public function test_a_pop_on_a_stale_cached_master_is_retried_on_the_new_master(): void
+    public function test_a_pop_and_a_pipeline_on_a_stale_cached_master_are_retried_on_the_new_master(): void
     {
         // Caches 6390 as the service's master for this process.
         $this->sentinelConnection();
@@ -190,13 +189,28 @@ final class ControlledFailoverTest extends IntegrationTestCase
         // role check. Its pop gets READONLY, which phpredis leaves behind an empty reply. A held connection gets
         // `Connection lost` instead: with max_retries 0, phpredis does not reconnect it to the demoted node by itself.
         $connection = $this->sentinelConnection();
-        $this->assertSame(Servers::MASTER, $connection->client()->getPort(), 'on the stale cached address');
+        $pipelining = $this->sentinelConnection();
+
+        foreach ([$connection, $pipelining] as $opened) {
+            $this->assertSame(Servers::MASTER, $opened->client()->getPort(), 'on the stale cached address');
+        }
 
         $this->assertSame(['jobs', 'job'], $connection->blpop('jobs', 5));
         $this->assertSame($master, $connection->client()->getPort());
-        $this->assertCount(1, $this->logger->warnings());
-        $this->assertStringContainsString('READONLY', $this->logger->warnings()[0]);
-        $this->assertStringContainsString(', blpop did not run, ', $this->logger->warnings()[0]);
+
+        // Every command of it is refused, so none has run, and it is sent again.
+        $this->assertSame([1, 2], $pipelining->pipeline(static function (Redis $pipeline): void {
+            $pipeline->incr('runs');
+            $pipeline->incr('runs');
+        }));
+        $this->assertSame($master, $pipelining->client()->getPort());
+
+        $this->assertCount(2, $this->logger->warnings());
+
+        foreach (['blpop', 'pipeline'] as $i => $name) {
+            $this->assertStringContainsString('READONLY', $this->logger->warnings()[$i]);
+            $this->assertStringContainsString(", {$name} did not run, ", $this->logger->warnings()[$i]);
+        }
     }
 
     public function test_held_commands_a_pipeline_and_a_transaction_heal_on_the_new_master(): void
@@ -245,10 +259,12 @@ final class ControlledFailoverTest extends IntegrationTestCase
      * timeout, which leaves their clients disconnected rather than failed: phpredis would reconnect them to the hung
      * old master on their next call, and with a database to SELECT, as Laravel's cache connection has, wait out
      * another read timeout there. Each recovers after one read timeout and the retry delay, as a command does.
+     *
+     * The hung master has the pipeline, so only `command_retries` lets it be sent again.
      */
     public function test_a_held_pipeline_and_transaction_on_a_hung_master_recover_without_going_back_to_it(): void
     {
-        $pipeline = $this->sentinelConnection(['database' => 1]);
+        $pipeline = $this->sentinelConnection(['database' => 1, 'command_retries' => 1]);
         $transaction = $this->sentinelConnection(['database' => 1]);
 
         foreach ([$pipeline, $transaction] as $connection) {

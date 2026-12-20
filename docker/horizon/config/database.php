@@ -8,6 +8,7 @@ $sentinel = array_filter([
     'retry_attempts' => env('REDIS_RETRY_ATTEMPTS'),
     'retry_delay' => env('REDIS_RETRY_DELAY'),
     'retry_deadline' => env('REDIS_RETRY_DEADLINE'),
+    'command_retries' => env('REDIS_COMMAND_RETRIES'),
 ], static fn (?string $value): bool => $value !== null);
 
 return [

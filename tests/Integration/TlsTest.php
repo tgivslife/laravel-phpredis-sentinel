@@ -187,14 +187,15 @@ final class TlsTest extends IntegrationTestCase
 
     /**
      * The master stops reading, and the send stops halfway once the read timeout passes. Without TLS PHP reports that;
-     * with it, phpredis answers false and nothing is raised.
+     * with it, phpredis answers false and nothing is raised. Of a pipeline, the master may have got the first commands,
+     * so only `command_retries` lets it be sent again.
      *
      * @param  Closure(PhpRedisSentinelConnection, string): mixed  $write
      */
     #[DataProvider('largeWrites')]
     public function test_a_large_write_to_a_master_that_hangs_lands_on_the_new_master(Closure $write, mixed $reply, string $outcome): void
     {
-        $connection = $this->tlsConnection(self::OUTLASTS_A_FAILOVER);
+        $connection = $this->tlsConnection(['command_retries' => 1] + self::OUTLASTS_A_FAILOVER);
         $this->assertTrue($connection->ping());
 
         Servers::pause(self::TLS_MASTER);

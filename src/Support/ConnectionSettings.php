@@ -99,6 +99,22 @@ final class ConnectionSettings
     }
 
     /**
+     * The `command_retries` setting, Laravel's own: how many times a write that may have run is sent again, 0 when it
+     * is not set.
+     *
+     * It does not bound the other retries, which `retry_attempts` does. Inside `options` it is not read, as on a
+     * standalone connection: only a Cluster connection reads it there.
+     *
+     * @param  array<array-key, mixed>  $config
+     *
+     * @throws SentinelConfigurationException When the setting is not a whole number of 0 or more.
+     */
+    public static function commandRetries(array $config): int
+    {
+        return self::wholeNumber($config, 'command_retries', 0);
+    }
+
+    /**
      * A count or a number of milliseconds, 0 or more, or the default when it is not set.
      *
      * A fraction is refused rather than cut: `retry_delay => 0.5`, meant as seconds, would otherwise be 0 ms.

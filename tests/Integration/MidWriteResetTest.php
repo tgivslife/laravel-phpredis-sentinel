@@ -46,12 +46,12 @@ final class MidWriteResetTest extends IntegrationTestCase
 
     /**
      * The server runs what it has got of a pipeline, so a command before the one that was cut off runs again with the
-     * retry. The warning says so.
+     * retry, if `command_retries` allows one. The warning says so.
      */
     public function test_a_pipeline_reset_mid_send_has_run_in_part_and_is_sent_again_whole(): void
     {
         $this->withTheBulkLimitLowered(function (): void {
-            $connection = $this->sentinelConnection();
+            $connection = $this->sentinelConnection(['command_retries' => 1]);
             $lifter = $this->liftTheLimitOnceAWriteIsRejected();
 
             $replies = $connection->pipeline(static function (Redis $pipeline): void {

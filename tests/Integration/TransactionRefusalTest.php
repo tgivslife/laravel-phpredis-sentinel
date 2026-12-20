@@ -261,11 +261,14 @@ final class TransactionRefusalTest extends IntegrationTestCase
      * The rediscovery fails with no sentinel answering, or with the new master refusing the rebuild's SELECT
      * (`requirepass` set there, `database` configured), a failure that is not failover-class: a second rebuild before
      * the retry would have raised it in place of the give-up.
+     *
+     * Only `command_retries` allows the retries: the demoted master answers the MULTI, with the same OK as a SET that
+     * ran, so the pipeline may have run in part.
      */
     #[DataProvider('failedRediscoveries')]
     public function test_a_pipelined_transaction_refused_by_a_demoted_master_is_retried_on_its_own_replies(string $rediscovery, string $cause): void
     {
-        $settings = ['retry_attempts' => 2, 'retry_delay' => 0, 'database' => 0];
+        $settings = ['retry_attempts' => 2, 'retry_delay' => 0, 'command_retries' => 2, 'database' => 0];
 
         // Caches 6390 as the service's master for this process; a cache hit runs no role check.
         $this->sentinelConnection($settings);

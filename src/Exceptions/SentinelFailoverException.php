@@ -7,7 +7,8 @@ namespace Tgi\LaravelPhpRedisSentinel\Exceptions;
 use RedisException;
 
 /**
- * The failover retry budget was spent without the operation succeeding.
+ * The failover retry budget was spent without the operation succeeding, or a write may have run, its reply lost, and
+ * `command_retries` does not let it be sent again. The message says which.
  *
  * A RedisException rather than a RuntimeException on purpose: Laravel's `PhpRedisConnection::command()` declares
  * `@throws RedisException`, and callers that guard Redis work do so with `catch (RedisException)`.
