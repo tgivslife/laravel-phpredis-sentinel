@@ -96,6 +96,10 @@ final class RetryOutcomeTest extends IntegrationTestCase
         $queue->setContainer($this->application());
         $this->assertTrue($connection->ping());
 
+        // The first push of a process loads Laravel's classes for it, which can take until the master answers again.
+        $queue->push('Handler@handle');
+        $this->assertSame(1, $queue->size());
+
         $this->keepTheMasterBusy();
 
         try {
@@ -106,8 +110,8 @@ final class RetryOutcomeTest extends IntegrationTestCase
         }
 
         $this->waitForTheMasterToAnswer();
-        Servers::waitUntil(static fn (): bool => $queue->size() > 0, 2, 'the master to get to the push');
-        $this->assertSame(1, $queue->size());
+        Servers::waitUntil(static fn (): bool => $queue->size() > 1, 2, 'the master to get to the push');
+        $this->assertSame(2, $queue->size(), 'the one before, and this one once');
     }
 
     /**
