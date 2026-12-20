@@ -15,7 +15,7 @@ final class ArchitectureTest extends TestCase
 {
     private const SOURCE = __DIR__.'/../../src/';
 
-    private const NAMESPACE = 'Tgi\\LaravelPhpRedisSentinel\\';
+    private const SOURCE_NAMESPACE = 'Tgi\\LaravelPhpRedisSentinel\\';
 
     /**
      * All but ClientCall, which passes an application's arguments on to phpredis.
@@ -102,7 +102,7 @@ final class ArchitectureTest extends TestCase
             $relative = substr((string) $file->getRealPath(), strlen($source) + 1, -4);
 
             /** @var class-string $class */
-            $class = self::NAMESPACE.str_replace(DIRECTORY_SEPARATOR, '\\', $relative);
+            $class = self::SOURCE_NAMESPACE.str_replace(DIRECTORY_SEPARATOR, '\\', $relative);
 
             yield new ReflectionClass($class);
         }
