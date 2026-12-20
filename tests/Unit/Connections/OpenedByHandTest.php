@@ -231,6 +231,21 @@ final class OpenedByHandTest extends TestCase
         $this->assertFalse($this->isStale($connection));
     }
 
+    /**
+     * A WATCH Redis refuses, one renamed away say, which phpredis answers with false, watches nothing: were it counted,
+     * the failures of later commands would be raised instead of retried.
+     */
+    public function test_a_watch_redis_refuses_is_not_in_force(): void
+    {
+        $client = new LosingClient(new RedisException("ERR unknown command 'WATCH'"), 'watch', errorReply: true, thrown: false);
+        $connection = $this->connection($client, new LosingClient(null));
+
+        $this->assertFalse($connection->watch('k'));
+        $this->assertSame(['watch'], $client->sent());
+        $this->assertFalse($this->isWatching($connection));
+        $this->assertFalse($this->isStale($connection));
+    }
+
     public function test_a_watch_given_up_with_its_client_does_not_hold_back_the_next_clients_retries(): void
     {
         $client = new LosingClient(new RedisException('Connection lost'), 'get');

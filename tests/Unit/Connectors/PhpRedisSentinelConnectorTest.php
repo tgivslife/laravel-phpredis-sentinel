@@ -1723,6 +1723,18 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $this->assertSame([0.07, 2.0], $this->clients[0]->readTimeouts, 'clamped for the role check, then restored');
     }
 
+    /**
+     * The connect timeout stays the configured one when it is shorter than what the deadline has left, though the read
+     * timeout, longer than that, is cut: each is cut from its own setting.
+     */
+    public function test_each_timeout_is_cut_from_its_own_setting(): void
+    {
+        $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+            ->connect($this->config('s1:26379', ['timeout' => 0.5, 'read_timeout' => 3.0, 'retry_deadline' => 1000]), []);
+
+        $this->assertSame([0.5, 1.0], [$this->clientConfigs[0]['timeout'], $this->clientConfigs[0]['read_timeout']]);
+    }
+
     public function test_cluster_connections_are_refused_with_a_named_error(): void
     {
         $this->expectExceptionObject(new SentinelConfigurationException(

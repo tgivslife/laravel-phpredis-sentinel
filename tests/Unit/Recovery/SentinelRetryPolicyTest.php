@@ -411,6 +411,37 @@ final class SentinelRetryPolicyTest extends TestCase
     }
 
     /**
+     * A sleep that ends past the deadline starts no rediscovery, so the last one's failure still stands, and says more
+     * than the operation's own: here that no sentinel answered.
+     */
+    public function test_a_give_up_after_a_sleep_that_overshoots_names_the_rediscovery_before_it(): void
+    {
+        $clock = new FakeClock(sleepOvershootMs: 30);
+        $rediscoveries = 0;
+
+        try {
+            // Each delay takes 80 ms: the first ends inside the deadline, the second past it.
+            (new SentinelRetryPolicy($this->logger, 3, 50, 150, clock: $clock))->run(
+                fn () => throw new RedisException('Connection refused'),
+                function () use (&$rediscoveries): string {
+                    $rediscoveries++;
+
+                    return 'No sentinel answered';
+                },
+                'test',
+            );
+
+            $this->fail('Expected the overshooting sleep to end the loop.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertSame(1, $rediscoveries);
+            $this->assertSame(
+                'Redis sentinel test gave up after 2 retries and 160ms: Connection refused; last rediscovery failed: No sentinel answered',
+                $exception->getMessage(),
+            );
+        }
+    }
+
+    /**
      * An overshoot that still ends inside the deadline takes nothing away: the rediscovery and the attempt get what
      * is left, even when that is less than another delay.
      */
