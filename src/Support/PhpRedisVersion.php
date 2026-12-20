@@ -23,7 +23,7 @@ final class PhpRedisVersion
     public const string MINIMUM = '6.3.0';
 
     /**
-     * Refuse a phpredis older than the minimum, or none.
+     * Ensure phpredis is loaded, in the minimum version or a later one.
      *
      * A plain RuntimeException, as Composer's own platform check throws: never a RedisException, so no retry.
      *
@@ -31,7 +31,7 @@ final class PhpRedisVersion
      *
      * @throws RuntimeException When phpredis is missing or older than the minimum.
      */
-    public static function refuseOlder(string|false $installed): void
+    public static function ensureSupported(string|false $installed): void
     {
         if ($installed === false) {
             throw new RuntimeException(sprintf(

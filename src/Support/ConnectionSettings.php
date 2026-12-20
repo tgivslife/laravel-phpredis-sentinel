@@ -242,7 +242,7 @@ final class ConnectionSettings
     }
 
     /**
-     * Refuse a Sentinel setting in an options array, where the package never reads it, so it would be ignored.
+     * Ensure an options array holds no Sentinel setting: the package never reads it there, so it would be ignored.
      *
      * Matched on the `sentinel_` prefix in any case, not on the known keys, so a misspelled one is caught too.
      *
@@ -251,7 +251,7 @@ final class ConnectionSettings
      *
      * @throws SentinelConfigurationException When the array holds a key starting with `sentinel_`.
      */
-    public static function refuseSentinelKeysIn(string $place, array $options): void
+    public static function ensureNoSentinelKeysIn(string $place, array $options): void
     {
         $key = self::firstSentinelKey($options);
 
@@ -263,17 +263,17 @@ final class ConnectionSettings
     }
 
     /**
-     * Refuse a retry setting in an options array of a Sentinel connection, where it would be ignored, spelled right
-     * or not.
+     * Ensure an options array of a Sentinel connection holds no retry setting, spelled right or not: it would be
+     * ignored there.
      *
-     * Not `retry_interval`, which is Laravel's: it reads that one from the options too.
+     * Except `retry_interval`, which is Laravel's: it reads that one from the options too.
      *
      * @param  string  $place  Which options array, for the message.
      * @param  array<array-key, mixed>  $options
      *
      * @throws SentinelConfigurationException When the array holds another key starting with `retry_`.
      */
-    public static function refuseRetryKeysIn(string $place, array $options): void
+    public static function ensureNoRetryKeysIn(string $place, array $options): void
     {
         $key = self::firstUnknownKey($options, 'retry_', ['retry_interval']);
 
@@ -301,8 +301,8 @@ final class ConnectionSettings
     }
 
     /**
-     * Refuse a `sentinel_` key on a Sentinel connection that is not one of its settings, such as a misspelled
-     * `sentinel_password`, which would otherwise leave every sentinel probe anonymous without a word.
+     * Ensure every `sentinel_` key on a Sentinel connection is one of its settings: a misspelled `sentinel_password`
+     * would otherwise leave every sentinel probe anonymous without a word.
      *
      * Compared with the exact case, since the settings are read that way: `Sentinel_Password` is refused too.
      *
@@ -310,14 +310,14 @@ final class ConnectionSettings
      *
      * @throws SentinelConfigurationException When the connection holds a `sentinel_` key that is not a setting.
      */
-    public static function refuseUnknownSentinelKeys(array $config): void
+    public static function ensureSentinelKeysAreKnown(array $config): void
     {
-        self::refuseUnknownKeys($config, 'sentinel_', self::SENTINEL_SETTINGS, 'a Sentinel setting');
+        self::ensureKeysAreKnown($config, 'sentinel_', self::SENTINEL_SETTINGS, 'a Sentinel setting');
     }
 
     /**
-     * Refuse a `retry_` key on a Sentinel connection that is not a retry setting, such as a misspelled
-     * `retry_attempts => 0`, which would otherwise go on retrying without a word.
+     * Ensure every `retry_` key on a Sentinel connection is a retry setting: a misspelled `retry_attempts => 0` would
+     * otherwise go on retrying without a word.
      *
      * Laravel's own `retry_interval`, which it passes to phpredis, is one too. Compared with the exact case, as the
      * Sentinel settings are.
@@ -326,21 +326,21 @@ final class ConnectionSettings
      *
      * @throws SentinelConfigurationException When the connection holds a `retry_` key that is not a setting.
      */
-    public static function refuseUnknownRetryKeys(array $config): void
+    public static function ensureRetryKeysAreKnown(array $config): void
     {
-        self::refuseUnknownKeys($config, 'retry_', [...self::RETRY_SETTINGS, 'retry_interval'], 'a retry setting');
+        self::ensureKeysAreKnown($config, 'retry_', [...self::RETRY_SETTINGS, 'retry_interval'], 'a retry setting');
     }
 
     /**
-     * Refuse the first key that starts with the prefix, in any case, and is not one of the settings.
+     * Ensure every key that starts with the prefix, in any case, is one of the settings.
      *
      * @param  array<array-key, mixed>  $config
      * @param  non-empty-list<string>  $settings
      * @param  string  $kind  What the key would have to be, for the message.
      *
-     * @throws SentinelConfigurationException When there is such a key.
+     * @throws SentinelConfigurationException When there is another such key.
      */
-    private static function refuseUnknownKeys(array $config, string $prefix, array $settings, string $kind): void
+    private static function ensureKeysAreKnown(array $config, string $prefix, array $settings, string $kind): void
     {
         $key = self::firstUnknownKey($config, $prefix, $settings);
 

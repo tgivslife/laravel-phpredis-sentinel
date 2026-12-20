@@ -14,7 +14,7 @@ final class PhpRedisVersionTest extends TestCase
     #[DataProvider('supportedVersions')]
     public function test_the_minimum_and_later_releases_pass(string $version): void
     {
-        PhpRedisVersion::refuseOlder($version);
+        PhpRedisVersion::ensureSupported($version);
 
         $this->addToAssertionCount(1);
     }
@@ -39,7 +39,7 @@ final class PhpRedisVersionTest extends TestCase
             "Redis Sentinel connections need phpredis 6.3.0 or later; {$version} is loaded."
         ));
 
-        PhpRedisVersion::refuseOlder($version);
+        PhpRedisVersion::ensureSupported($version);
     }
 
     /**
@@ -60,7 +60,7 @@ final class PhpRedisVersionTest extends TestCase
             'Redis Sentinel connections need the phpredis extension 6.3.0 or later, and it is not loaded.'
         ));
 
-        PhpRedisVersion::refuseOlder(false);
+        PhpRedisVersion::ensureSupported(false);
     }
 
     public function test_the_minimum_is_the_lower_bound_composer_declares(): void
@@ -77,7 +77,7 @@ final class PhpRedisVersionTest extends TestCase
     public function test_the_loaded_extension_passes(): void
     {
         // The environment the suite runs in is one the package supports.
-        PhpRedisVersion::refuseOlder(phpversion('redis'));
+        PhpRedisVersion::ensureSupported(phpversion('redis'));
 
         $this->addToAssertionCount(1);
     }

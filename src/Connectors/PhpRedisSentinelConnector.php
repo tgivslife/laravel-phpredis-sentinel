@@ -126,7 +126,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     #[\Override]
     public function connect(array $config, array $options): PhpRedisSentinelConnection
     {
-        PhpRedisVersion::refuseOlder(phpversion('redis'));
+        PhpRedisVersion::ensureSupported(phpversion('redis'));
 
         $settings = $this->readSettings($config, $options);
         $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
@@ -164,14 +164,14 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
             throw new SentinelConfigurationException(sprintf('options must be an array, %s given.', get_debug_type($formattedOptions)));
         }
 
-        self::refuseAddressIn("the connection's options", $formattedOptions);
-        self::refuseAddressIn('the global Redis options', $options);
-        ConnectionSettings::refuseSentinelKeysIn("the connection's options", $formattedOptions);
-        ConnectionSettings::refuseSentinelKeysIn('the global Redis options', $options);
-        ConnectionSettings::refuseRetryKeysIn("the connection's options", $formattedOptions);
-        ConnectionSettings::refuseRetryKeysIn('the global Redis options', $options);
-        ConnectionSettings::refuseUnknownSentinelKeys($config);
-        ConnectionSettings::refuseUnknownRetryKeys($config);
+        self::ensureNoAddressIn("the connection's options", $formattedOptions);
+        self::ensureNoAddressIn('the global Redis options', $options);
+        ConnectionSettings::ensureNoSentinelKeysIn("the connection's options", $formattedOptions);
+        ConnectionSettings::ensureNoSentinelKeysIn('the global Redis options', $options);
+        ConnectionSettings::ensureNoRetryKeysIn("the connection's options", $formattedOptions);
+        ConnectionSettings::ensureNoRetryKeysIn('the global Redis options', $options);
+        ConnectionSettings::ensureSentinelKeysAreKnown($config);
+        ConnectionSettings::ensureRetryKeysAreKnown($config);
         // Read by the connection, when a write may have run; checked here, so that a bad value fails before that.
         ConnectionSettings::commandRetries($config);
 
@@ -306,15 +306,15 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     }
 
     /**
-     * Refuse an address in an options array: both are merged over the discovered master, as Laravel lets options
-     * override the connection.
+     * Ensure an options array holds no address: both arrays are merged over the discovered master, as Laravel lets
+     * options override the connection.
      *
      * @param  string  $place  Which options array, for the message.
      * @param  array<array-key, mixed>  $options
      *
      * @throws SentinelConfigurationException When the array sets `host` or `port`, even to null.
      */
-    private static function refuseAddressIn(string $place, array $options): void
+    private static function ensureNoAddressIn(string $place, array $options): void
     {
         foreach (['host', 'port'] as $key) {
             if (array_key_exists($key, $options)) {

@@ -111,7 +111,7 @@ final class ConnectionSettingsTest extends TestCase
 
     public function test_an_options_array_without_a_sentinel_key_passes(): void
     {
-        ConnectionSettings::refuseSentinelKeysIn('the global Redis options', ['prefix' => 'app:', 'retry_attempts' => 3, 0 => 'x']);
+        ConnectionSettings::ensureNoSentinelKeysIn('the global Redis options', ['prefix' => 'app:', 'retry_attempts' => 3, 0 => 'x']);
 
         $this->addToAssertionCount(1);
     }
@@ -122,24 +122,24 @@ final class ConnectionSettingsTest extends TestCase
             "sentinel_timeout must not be set in the connection's options: the package reads Sentinel settings only on the Sentinel connection itself."
         ));
 
-        ConnectionSettings::refuseSentinelKeysIn("the connection's options", ['sentinel_timeout' => 0.5]);
+        ConnectionSettings::ensureNoSentinelKeysIn("the connection's options", ['sentinel_timeout' => 0.5]);
     }
 
     public function test_the_sentinel_settings_pass_and_any_other_sentinel_key_is_refused(): void
     {
-        ConnectionSettings::refuseUnknownSentinelKeys(array_fill_keys(ConnectionSettings::SENTINEL_SETTINGS, 'x') + ['host' => '127.0.0.1']);
+        ConnectionSettings::ensureSentinelKeysAreKnown(array_fill_keys(ConnectionSettings::SENTINEL_SETTINGS, 'x') + ['host' => '127.0.0.1']);
 
         $this->expectExceptionObject(new SentinelConfigurationException(
             'sentinel_hots is not a Sentinel setting; the settings are sentinel_hosts, sentinel_service, sentinel_username,'
             .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_scheme and sentinel_context.'
         ));
 
-        ConnectionSettings::refuseUnknownSentinelKeys(['sentinel_hots' => 's1']);
+        ConnectionSettings::ensureSentinelKeysAreKnown(['sentinel_hots' => 's1']);
     }
 
     public function test_the_retry_settings_and_laravels_retry_interval_pass_and_any_other_retry_key_is_refused(): void
     {
-        ConnectionSettings::refuseUnknownRetryKeys(
+        ConnectionSettings::ensureRetryKeysAreKnown(
             array_fill_keys(ConnectionSettings::RETRY_SETTINGS, 1) + ['retry_interval' => 100, 'command_retries' => 1, 'max_retries' => 3, 0 => 'retry_x'],
         );
 
@@ -147,6 +147,6 @@ final class ConnectionSettingsTest extends TestCase
             'retry_atempts is not a retry setting; the settings are retry_attempts, retry_delay, retry_deadline and retry_interval.'
         ));
 
-        ConnectionSettings::refuseUnknownRetryKeys(['retry_atempts' => 0]);
+        ConnectionSettings::ensureRetryKeysAreKnown(['retry_atempts' => 0]);
     }
 }

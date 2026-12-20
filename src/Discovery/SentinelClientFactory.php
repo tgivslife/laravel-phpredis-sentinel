@@ -36,7 +36,7 @@ final class SentinelClientFactory
      */
     public function make(string $host, int $port, array $config): RedisSentinel
     {
-        PhpRedisVersion::refuseOlder(phpversion('redis'));
+        PhpRedisVersion::ensureSupported(phpversion('redis'));
 
         return new RedisSentinel($this->options($host, $port, $config));
     }

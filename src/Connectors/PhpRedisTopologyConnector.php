@@ -60,10 +60,10 @@ final class PhpRedisTopologyConnector implements Connector
         }
 
         if (is_array($config['options'] ?? null)) {
-            ConnectionSettings::refuseSentinelKeysIn("the connection's options", $config['options']);
+            ConnectionSettings::ensureNoSentinelKeysIn("the connection's options", $config['options']);
         }
 
-        ConnectionSettings::refuseSentinelKeysIn('the global Redis options', $options);
+        ConnectionSettings::ensureNoSentinelKeysIn('the global Redis options', $options);
 
         return $this->standalone->connect($config, $options);
     }
@@ -90,7 +90,7 @@ final class PhpRedisTopologyConnector implements Connector
             }
         }
 
-        ConnectionSettings::refuseSentinelKeysIn('the global Redis options', $options);
+        ConnectionSettings::ensureNoSentinelKeysIn('the global Redis options', $options);
 
         return $this->standalone->connectToCluster($config, $clusterOptions, $options);
     }
