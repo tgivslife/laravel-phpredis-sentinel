@@ -19,12 +19,12 @@ use Tgi\LaravelPhpRedisSentinel\Support\PhpRedisVersion;
  *
  * @api
  */
-final class SentinelClientFactory
+class SentinelClientFactory
 {
     /**
      * The port a host entry gets when it does not name one.
      */
-    private const int DEFAULT_SENTINEL_PORT = 26379;
+    protected const int DEFAULT_SENTINEL_PORT = 26379;
 
     /**
      * A client for a single sentinel. It connects lazily, on its first command.
@@ -51,7 +51,7 @@ final class SentinelClientFactory
      */
     public function parseHosts(string|array $hosts): array
     {
-        return (new HostListParser('sentinel_hosts', self::DEFAULT_SENTINEL_PORT))->parseHosts($hosts);
+        return (new HostListParser('sentinel_hosts', static::DEFAULT_SENTINEL_PORT))->parseHosts($hosts);
     }
 
     /**
@@ -79,13 +79,13 @@ final class SentinelClientFactory
         $timeout = ConnectionSettings::sentinelTimeout($config);
 
         $options = [
-            'host' => self::withScheme($host, ConnectionSettings::string($config, 'sentinel_scheme', '')),
+            'host' => static::withScheme($host, ConnectionSettings::string($config, 'sentinel_scheme', '')),
             'port' => $port,
             'connectTimeout' => $timeout,
             'readTimeout' => $timeout,
         ];
 
-        $context = self::sslContext($config);
+        $context = static::sslContext($config);
 
         if ($context !== null) {
             $options['ssl'] = $context;
@@ -118,7 +118,7 @@ final class SentinelClientFactory
      *
      * @throws SentinelConfigurationException When the scheme is not a transport PHP supports.
      */
-    private static function withScheme(string $host, string $scheme): string
+    protected static function withScheme(string $host, string $scheme): string
     {
         if ($scheme === '') {
             return $host;
@@ -144,7 +144,7 @@ final class SentinelClientFactory
      *
      * @throws SentinelConfigurationException When the context is not an array.
      */
-    private static function sslContext(array $config): ?array
+    protected static function sslContext(array $config): ?array
     {
         $context = $config['sentinel_context'] ?? null;
 

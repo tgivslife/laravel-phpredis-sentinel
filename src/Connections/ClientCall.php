@@ -15,7 +15,7 @@ use Redis;
  *
  * @internal
  */
-final class ClientCall
+class ClientCall
 {
     /**
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.

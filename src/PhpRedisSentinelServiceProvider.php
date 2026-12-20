@@ -22,7 +22,7 @@ use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
  *
  * @api
  */
-final class PhpRedisSentinelServiceProvider extends ServiceProvider
+class PhpRedisSentinelServiceProvider extends ServiceProvider
 {
     /**
      * Register the package services.
@@ -33,7 +33,7 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
         // An extender, not a resolving callback: it runs before the manager is cached, so a refusal holds on every resolution;
         // it never matches phpredis's own Redis class; and it applies at once to a resolved manager.
         $this->app->extend('redis', static function (RedisManager $redis, Container $app): RedisManager {
-            self::configure($redis, $app);
+            static::configure($redis, $app);
 
             return $redis;
         });
@@ -44,9 +44,9 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
      *
      * @throws SentinelConfigurationException When another client is configured with a `sentinel_` key.
      */
-    private static function configure(RedisManager $redis, Container $app): void
+    protected static function configure(RedisManager $redis, Container $app): void
     {
-        self::ensureNoSentinelKeysForAnotherClient($app->make(Repository::class));
+        static::ensureNoSentinelKeysForAnotherClient($app->make(Repository::class));
 
         // The manager binds the creator to itself; it uses only the captured $app, never $this.
         $redis->extend('phpredis', fn (): PhpRedisTopologyConnector => new PhpRedisTopologyConnector(
@@ -65,7 +65,7 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
      *
      * @throws SentinelConfigurationException When a `sentinel_` key is set under another client.
      */
-    private static function ensureNoSentinelKeysForAnotherClient(Repository $config): void
+    protected static function ensureNoSentinelKeysForAnotherClient(Repository $config): void
     {
         $redis = $config->get('database.redis', []);
 
@@ -85,9 +85,9 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
         foreach (array_filter($redis, is_array(...)) as $name => $entry) {
             match ($name) {
                 'client' => null,
-                'options' => self::ensureNoSentinelKeys('the global Redis options have ', $entry, "{$wrongClient}, and move the key onto the Sentinel connection itself."),
-                'clusters' => self::ensureNoSentinelKeysInClusters($entry),
-                default => self::ensureNoSentinelKeysInConnection($name, $entry, $wrongClient),
+                'options' => static::ensureNoSentinelKeys('the global Redis options have ', $entry, "{$wrongClient}, and move the key onto the Sentinel connection itself."),
+                'clusters' => static::ensureNoSentinelKeysInClusters($entry),
+                default => static::ensureNoSentinelKeysInConnection($name, $entry, $wrongClient),
             };
         }
     }
@@ -98,12 +98,12 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
      *
      * @throws SentinelConfigurationException When the connection or its options carry a `sentinel_` key.
      */
-    private static function ensureNoSentinelKeysInConnection(int|string $name, array $connection, string $wrongClient): void
+    protected static function ensureNoSentinelKeysInConnection(int|string $name, array $connection, string $wrongClient): void
     {
-        self::ensureNoSentinelKeys("connection [{$name}] has ", $connection, "{$wrongClient}.");
+        static::ensureNoSentinelKeys("connection [{$name}] has ", $connection, "{$wrongClient}.");
 
         if (is_array($connection['options'] ?? null)) {
-            self::ensureNoSentinelKeys("connection [{$name}] has ", $connection['options'], " in its options{$wrongClient}, and move the key onto the connection itself.");
+            static::ensureNoSentinelKeys("connection [{$name}] has ", $connection['options'], " in its options{$wrongClient}, and move the key onto the connection itself.");
         }
     }
 
@@ -113,7 +113,7 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
      *
      * @throws SentinelConfigurationException When a node or an options array carries a `sentinel_` key.
      */
-    private static function ensureNoSentinelKeysInClusters(array $clusters): void
+    protected static function ensureNoSentinelKeysInClusters(array $clusters): void
     {
         foreach (array_filter($clusters, is_array(...)) as $name => $cluster) {
             // Whatever the client, a Cluster is never a Sentinel connection: changing the client would not help.
@@ -122,7 +122,7 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
                 : ["Redis Cluster [{$name}] has ", array_filter($cluster, is_array(...))];
 
             foreach ($arrays as $settings) {
-                self::ensureNoSentinelKeys($place, $settings, ', but a Cluster is never a Sentinel connection.');
+                static::ensureNoSentinelKeys($place, $settings, ', but a Cluster is never a Sentinel connection.');
             }
         }
     }
@@ -134,7 +134,7 @@ final class PhpRedisSentinelServiceProvider extends ServiceProvider
      *
      * @throws SentinelConfigurationException When the array holds a key starting with `sentinel_`.
      */
-    private static function ensureNoSentinelKeys(string $before, array $settings, string $after): void
+    protected static function ensureNoSentinelKeys(string $before, array $settings, string $after): void
     {
         $key = ConnectionSettings::firstSentinelKey($settings);
 

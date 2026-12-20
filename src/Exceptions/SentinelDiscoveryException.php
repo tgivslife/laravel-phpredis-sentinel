@@ -22,7 +22,7 @@ use RedisException;
  *
  * @api
  */
-final class SentinelDiscoveryException extends RedisException
+class SentinelDiscoveryException extends RedisException
 {
     /**
      * @param  string  $message  Names the sentinels tried, or the node, and why no usable master came of it.

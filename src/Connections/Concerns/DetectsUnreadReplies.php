@@ -25,7 +25,7 @@ trait DetectsUnreadReplies
      *
      * @var Redis|null Untyped, as Laravel's `$client` property is.
      */
-    private $handedOut = null;
+    protected $handedOut = null;
 
     /**
      * Raise a send cut off midway that phpredis only answered with false, as a lost connection.
@@ -47,7 +47,7 @@ trait DetectsUnreadReplies
      *
      * @throws RedisException When the send was cut off.
      */
-    private static function raiseIfCutOff($client, string $method, float $seconds): void
+    protected static function raiseIfCutOff($client, string $method, float $seconds): void
     {
         $readTimeout = ReadTimeout::effective($client->getOption(Redis::OPT_READ_TIMEOUT));
 
@@ -55,7 +55,7 @@ trait DetectsUnreadReplies
             return;
         }
 
-        if ($client->getMode() === Redis::ATOMIC && self::answersPing($client)) {
+        if ($client->getMode() === Redis::ATOMIC && static::answersPing($client)) {
             return;
         }
 
@@ -67,7 +67,7 @@ trait DetectsUnreadReplies
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */
-    private static function answersPing($client): bool
+    protected static function answersPing($client): bool
     {
         try {
             return $client->ping('in step') === 'in step';
@@ -91,7 +91,7 @@ trait DetectsUnreadReplies
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */
-    private function giveUpIfUnanswered($client, Throwable $exception): void
+    protected function giveUpIfUnanswered($client, Throwable $exception): void
     {
         $retried = $this->retryPolicy->isRetryable($exception);
 
@@ -125,13 +125,13 @@ trait DetectsUnreadReplies
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      * @param  bool  $retried  Whether the retry loop takes the failure on, rediscovering first.
      */
-    private function giveUpOutOfStep($client, bool $retried = false): void
+    protected function giveUpOutOfStep($client, bool $retried = false): void
     {
         if (! $client->isConnected()) {
             return;
         }
 
-        self::bestEffort(fn () => $client->close());
+        static::bestEffort(fn () => $client->close());
 
         if (! $retried && $this->named && $client === $this->client) {
             $this->clientIsStale = true;
@@ -147,7 +147,7 @@ trait DetectsUnreadReplies
      * by hand. Any error reply counts, though only a refused transaction leaves replies unread: a needless close
      * costs a reconnect.
      */
-    private function reclaimHandedOut(): void
+    protected function reclaimHandedOut(): void
     {
         $handedOut = $this->handedOut;
 

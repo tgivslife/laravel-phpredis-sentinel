@@ -13,7 +13,7 @@ use Throwable;
  *
  * @internal
  */
-final class MayHaveRunException extends RedisException
+class MayHaveRunException extends RedisException
 {
     /**
      * @param  string  $operation  The command, `pipeline` or `transaction`.

@@ -33,14 +33,21 @@ final class ArchitectureTest extends TestCase
         $this->assertSame(['ClientCall.php'], $without);
     }
 
-    public function test_classes_are_final(): void
+    /**
+     * As Laravel's own: a class can be extended, and what it does not show is protected.
+     */
+    public function test_classes_are_not_final_and_have_no_private_members(): void
     {
         foreach ($this->classes() as $class) {
-            if ($class->isInterface() || $class->isTrait() || $class->isEnum()) {
-                continue;
-            }
+            $this->assertFalse($class->isFinal(), "[{$class->getName()}] is final.");
 
-            $this->assertTrue($class->isFinal(), "[{$class->getName()}] is not final.");
+            $members = [...$class->getMethods(), ...$class->getProperties(), ...$class->getReflectionConstants()];
+
+            foreach ($members as $member) {
+                if ($member->getDeclaringClass()->getName() === $class->getName()) {
+                    $this->assertFalse($member->isPrivate(), "[{$class->getName()}::{$member->getName()}] is private.");
+                }
+            }
         }
     }
 

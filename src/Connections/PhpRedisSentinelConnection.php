@@ -50,7 +50,7 @@ use Throwable;
  *
  * @internal
  */
-final class PhpRedisSentinelConnection extends PhpRedisConnection
+class PhpRedisSentinelConnection extends PhpRedisConnection
 {
     use DetectsUnreadReplies, ManagesSubscriptions, ManagesTransactions, RunsBlockingPops;
 
@@ -125,19 +125,19 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * How long the old master has for each of the two replies asked of it when its client is left, in seconds.
      */
-    private const float LEAVING_SECONDS = 0.1;
+    protected const float LEAVING_SECONDS = 0.1;
 
     /**
      * How the error replies begin that are retried, and that a server gives instead of running the command.
      *
      * @var list<string>
      */
-    private const array REFUSALS = ['LOADING', 'MASTERDOWN', 'NOREPLICAS', 'READONLY', 'UNBLOCKED'];
+    protected const array REFUSALS = ['LOADING', 'MASTERDOWN', 'NOREPLICAS', 'READONLY', 'UNBLOCKED'];
 
     /**
      * Whether an exhausted budget left the client dead, to be rebuilt before the next operation.
      */
-    private bool $clientIsStale = false;
+    protected bool $clientIsStale = false;
 
     /**
      * While withoutSerializationOrCompression() runs, the phpredis options it turned off, keyed by option, with the
@@ -145,14 +145,14 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @var array<int, mixed>|null
      */
-    private ?array $unpackedOptions = null;
+    protected ?array $unpackedOptions = null;
 
     /**
      * The connector, kept with its real signature: Laravel's `$connector` property is documented as a bare callable.
      *
      * @var Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis
      */
-    private readonly Closure $rediscover;
+    protected readonly Closure $rediscover;
 
     /**
      * The connector takes a refresh flag, `true` forcing a fresh discovery, and the deadline that clamps its waits.
@@ -173,10 +173,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $client,
         ?callable $connector,
         array $config,
-        private readonly SentinelRetryPolicy $retryPolicy,
-        private readonly LoggerInterface $logger,
-        private readonly bool $named = false,
-        private readonly ?Closure $follow = null,
+        protected readonly SentinelRetryPolicy $retryPolicy,
+        protected readonly LoggerInterface $logger,
+        protected readonly bool $named = false,
+        protected readonly ?Closure $follow = null,
     ) {
         parent::__construct($client, $connector, $config);
 
@@ -295,7 +295,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */
-    private static function failedOn($client, Throwable $exception): bool
+    protected static function failedOn($client, Throwable $exception): bool
     {
         return ! $client->isConnected()
             || $client->getLastError() === $exception->getMessage()
@@ -311,7 +311,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function runWithRetries(string $method, array $parameters): mixed
+    protected function runWithRetries(string $method, array $parameters): mixed
     {
         $timeout = $this->blockingTimeout($method, $parameters);
 
@@ -345,7 +345,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function runCommand(string $method, array $parameters): mixed
+    protected function runCommand(string $method, array $parameters): mixed
     {
         $start = microtime(true);
 
@@ -353,7 +353,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             $result = ClientCall::run($this->client, $method, $parameters);
 
             if ($result === false) {
-                self::raiseIfCutOff($this->client, $method, microtime(true) - $start);
+                static::raiseIfCutOff($this->client, $method, microtime(true) - $start);
             }
         } catch (Throwable $exception) {
             // Before the event, whose listeners may run a command on this client.
@@ -375,7 +375,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * Dispatch a command event, letting a listener's error through the retry loop, whatever its message: taken for a
      * failover, it would run again a command the server has answered.
      */
-    private function dispatchEvent(CommandExecuted|CommandFailed $event): void
+    protected function dispatchEvent(CommandExecuted|CommandFailed $event): void
     {
         try {
             $this->events?->dispatch($event);
@@ -401,7 +401,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *                                   repeated (the last failure as previous, if any).
      * @throws Throwable When the error is not failover-class, or not retried (propagated untouched).
      */
-    private function retryOnFailure(
+    protected function retryOnFailure(
         callable $callback,
         ?string $name = null,
         ?SentinelRetryPolicy $policy = null,
@@ -447,7 +447,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @throws Throwable When the attempt fails.
      */
-    private function attempt(Operation $operation, callable $callback, ?RecoveryDeadline $deadline): mixed
+    protected function attempt(Operation $operation, callable $callback, ?RecoveryDeadline $deadline): mixed
     {
         // Until the client is ready, nothing is sent.
         $operation->mayHaveRun = false;
@@ -455,7 +455,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         $readTimeout = $this->startAttempt($deadline, $operation->wait);
         $client = $this->client;
         $openedByHand = $this->openedByHand();
-        $bytesBefore = self::transferredBytes($client);
+        $bytesBefore = static::transferredBytes($client);
 
         if ($operation->name === 'transaction') {
             $this->sentBeforeExec = null;
@@ -498,12 +498,12 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  Redis  $client  The client it failed on; untyped, as Laravel's `$client` property is.
      */
-    private function failureToRaise($client, Operation $operation, Throwable $failure, bool $openedByHand, ?RecoveryDeadline $deadline): Throwable
+    protected function failureToRaise($client, Operation $operation, Throwable $failure, bool $openedByHand, ?RecoveryDeadline $deadline): Throwable
     {
         $exception = $this->asMasterMoved($client, $failure, $deadline) ?? $failure;
         $retryable = $this->retryPolicy->isRetryable($exception);
 
-        if ($retryable && ($openedByHand || ($operation->name !== 'transaction' && self::lostWatch($exception)))) {
+        if ($retryable && ($openedByHand || ($operation->name !== 'transaction' && static::lostWatch($exception)))) {
             $this->abandonClient();
 
             return new UnretriedException($failure);
@@ -511,7 +511,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
 
         // Opened by hand: transaction() discards its own before the failure gets here.
         if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
-            self::bestEffort(fn () => $client->discard());
+            static::bestEffort(fn () => $client->discard());
             $this->watching = false;
         }
 
@@ -539,7 +539,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      * @param  array{int, int}  $bytesBefore  How many bytes it had sent and received when the attempt began.
      */
-    private function mayHaveRun($client, Throwable $failure, ?string $operation, array $bytesBefore): bool
+    protected function mayHaveRun($client, Throwable $failure, ?string $operation, array $bytesBefore): bool
     {
         [$sentBefore, $receivedBefore] = $bytesBefore;
 
@@ -552,16 +552,16 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         $message = $failure->getMessage();
-        [$sent, $received] = self::transferredBytes($client);
+        [$sent, $received] = static::transferredBytes($client);
 
         if ($sent === $sentBefore || str_ends_with($message, 'failed while reconnecting')) {
             return false;
         }
 
         return match ($operation) {
-            'pipeline' => ! self::refusedWhole($failure, $received - $receivedBefore),
+            'pipeline' => ! static::refusedWhole($failure, $received - $receivedBefore),
             'transaction' => ! str_starts_with($message, 'Redis::'),
-            default => ! Str::startsWith($message, ['Redis::', ...self::REFUSALS]),
+            default => ! Str::startsWith($message, ['Redis::', ...static::REFUSALS]),
         };
     }
 
@@ -574,10 +574,10 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  int  $received  How many bytes the attempt has received.
      */
-    private static function refusedWhole(Throwable $failure, int $received): bool
+    protected static function refusedWhole(Throwable $failure, int $received): bool
     {
         for ($refusal = $failure; $refusal !== null; $refusal = $refusal->getPrevious()) {
-            if (! Str::startsWith($refusal->getMessage(), self::REFUSALS)) {
+            if (! Str::startsWith($refusal->getMessage(), static::REFUSALS)) {
                 return false;
             }
 
@@ -593,7 +593,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      * @return array{int, int}
      */
-    private static function transferredBytes($client): array
+    protected static function transferredBytes($client): array
     {
         /** @var array{int, int} $bytes PHPStan takes it for a list of such pairs. */
         $bytes = $client->getTransferredBytes();
@@ -614,7 +614,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  Redis  $client  The client that was refused; untyped, as Laravel's `$client` property is.
      */
-    private function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline): ?MasterMovedException
+    protected function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline): ?MasterMovedException
     {
         if (! $failure instanceof RedisException || $failure instanceof MasterMovedException
             || ! str_starts_with($failure->getMessage(), 'NOREPLICAS')) {
@@ -638,7 +638,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @throws SentinelFailoverException When the deadline is spent, or a blocking pop's wait no longer fits in it.
      */
-    private function startAttempt(?RecoveryDeadline $deadline, ?float $wait): ?float
+    protected function startAttempt(?RecoveryDeadline $deadline, ?float $wait): ?float
     {
         $unreachable = $this->refreshStaleClient($deadline);
 
@@ -667,7 +667,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  callable(mixed): TResult  $scan  Runs one page from the given cursor.
      * @return TResult
      */
-    private function retryScan(string $method, mixed $cursor, callable $scan): mixed
+    protected function retryScan(string $method, mixed $cursor, callable $scan): mixed
     {
         $client = $this->client;
         $attempts = 0;
@@ -702,7 +702,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * one is not rebuilt again before every later operation. If it fails, the loop carries on, and a budget it runs out
      * flags it again. Returns that no-sentinel exception, the cause should the rebuild have spent the deadline.
      */
-    private function refreshStaleClient(?RecoveryDeadline $deadline): ?SentinelDiscoveryException
+    protected function refreshStaleClient(?RecoveryDeadline $deadline): ?SentinelDiscoveryException
     {
         if (! $this->clientIsStale) {
             return null;
@@ -729,7 +729,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * A failed rediscovery keeps the old client, which may still serve reads.
      */
-    private function refreshClient(?RecoveryDeadline $deadline = null): ?string
+    protected function refreshClient(?RecoveryDeadline $deadline = null): ?string
     {
         try {
             $this->replaceClient(($this->rediscover)(true, $deadline));
@@ -749,7 +749,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @throws RedisException When the old client had a WATCH the connection did not see: see leave().
      */
-    private function followMaster(): void
+    protected function followMaster(): void
     {
         if ($this->follow === null || $this->clientIsStale || $this->subscription !== null
             || PhpRedisSentinel::retriesDisabled() || $this->openedByHand()) {
@@ -771,7 +771,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             $client->getPort(),
         ));
 
-        self::leave($old);
+        static::leave($old);
     }
 
     /**
@@ -784,15 +784,15 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @throws RedisException When the client had a WATCH.
      */
-    private static function leave($client): void
+    protected static function leave($client): void
     {
         try {
-            $client->setOption(Redis::OPT_READ_TIMEOUT, self::LEAVING_SECONDS);
+            $client->setOption(Redis::OPT_READ_TIMEOUT, static::LEAVING_SECONDS);
             $client->rawCommand('QUIT');
             usleep(1000);
             $client->ping();
         } catch (Throwable $exception) {
-            if (self::lostWatch($exception)) {
+            if (static::lostWatch($exception)) {
                 throw $exception;
             }
         }
@@ -809,7 +809,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */
-    private function replaceClient($client): void
+    protected function replaceClient($client): void
     {
         $this->client = $client;
         $this->clientIsStale = false;
@@ -824,7 +824,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run a call whose failure changes nothing: the client is being given up on either way.
      */
-    private static function bestEffort(Closure $call): void
+    protected static function bestEffort(Closure $call): void
     {
         try {
             $call();
@@ -836,7 +836,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Turn off, on the current client, the options withoutSerializationOrCompression() has turned off.
      */
-    private function unpack(): void
+    protected function unpack(): void
     {
         foreach (array_keys($this->unpackedOptions ?? []) as $option) {
             $this->client->setOption($option, $option === Redis::OPT_SERIALIZER ? Redis::SERIALIZER_NONE : Redis::COMPRESSION_NONE);
@@ -851,7 +851,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  callable(): TResult  $callback
      * @return TResult
      */
-    private function withReadTimeoutWithin(?RecoveryDeadline $deadline, callable $callback): mixed
+    protected function withReadTimeoutWithin(?RecoveryDeadline $deadline, callable $callback): mixed
     {
         if ($deadline === null) {
             return $callback();
@@ -871,7 +871,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  callable(): TResult  $callback
      * @return TResult
      */
-    private function withReadTimeout(float $seconds, callable $callback): mixed
+    protected function withReadTimeout(float $seconds, callable $callback): mixed
     {
         $client = $this->client;
         $previous = ReadTimeout::effective($client->getOption(Redis::OPT_READ_TIMEOUT));

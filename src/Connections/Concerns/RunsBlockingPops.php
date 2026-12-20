@@ -23,7 +23,7 @@ trait RunsBlockingPops
      *
      * @var array<string, int>
      */
-    private const array BLOCKING_TIMEOUT_POSITIONS = [
+    protected const array BLOCKING_TIMEOUT_POSITIONS = [
         'blmove' => 4,
         'blmpop' => 0,
         'blpop' => -1,
@@ -37,7 +37,7 @@ trait RunsBlockingPops
     /**
      * What a blocking pop uses for a read timeout that has no limit, as headroom and as a slice's length, in seconds.
      */
-    private const float NO_LIMIT_STANDIN_SECONDS = 2.0;
+    protected const float NO_LIMIT_STANDIN_SECONDS = 2.0;
 
     /**
      * Where a blocking pop's timeout sits in its arguments, and its value in seconds; null for any other command.
@@ -48,9 +48,9 @@ trait RunsBlockingPops
      * @param  array<array-key, mixed>  $parameters
      * @return array{array-key, float}|null
      */
-    private function blockingTimeout(string $method, array $parameters): ?array
+    protected function blockingTimeout(string $method, array $parameters): ?array
     {
-        $position = self::BLOCKING_TIMEOUT_POSITIONS[strtolower($method)] ?? null;
+        $position = static::BLOCKING_TIMEOUT_POSITIONS[strtolower($method)] ?? null;
 
         if ($position === null || $parameters === []) {
             return null;
@@ -75,7 +75,7 @@ trait RunsBlockingPops
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function popInSlices(string $method, array $parameters, int|string $position): mixed
+    protected function popInSlices(string $method, array $parameters, int|string $position): mixed
     {
         while (true) {
             $parameters[$position] = $slice = $this->finiteReadTimeout();
@@ -87,7 +87,7 @@ trait RunsBlockingPops
                 repeatable: true,
             );
 
-            if (! self::isEmptyReply($result) || $this->client->getLastError() !== null) {
+            if (! static::isEmptyReply($result) || $this->client->getLastError() !== null) {
                 return $result;
             }
         }
@@ -108,13 +108,13 @@ trait RunsBlockingPops
      *
      * @throws RedisException When the pop got a failover-class error reply.
      */
-    private function pop(string $method, array $parameters, ?RecoveryDeadline $deadline): mixed
+    protected function pop(string $method, array $parameters, ?RecoveryDeadline $deadline): mixed
     {
         $this->client->clearLastError();
 
         $result = $this->runCommand($method, $parameters);
 
-        if (self::isEmptyReply($result) && ($error = $this->client->getLastError()) !== null) {
+        if (static::isEmptyReply($result) && ($error = $this->client->getLastError()) !== null) {
             $exception = new RedisException($error);
             $exception = $this->asMasterMoved($this->client, $exception, $deadline) ?? $exception;
 
@@ -129,7 +129,7 @@ trait RunsBlockingPops
     /**
      * Whether a blocking pop came back empty: `[]` from the pops that take their timeout last, `false` from the rest.
      */
-    private static function isEmptyReply(mixed $result): bool
+    protected static function isEmptyReply(mixed $result): bool
     {
         return $result === false || $result === null || $result === [];
     }
@@ -140,7 +140,7 @@ trait RunsBlockingPops
      * The deadline has moved later by the wait, so only the headroom is cut, unless a stale rebuild spent the budget.
      * The result is then at most the wait, and the caller refuses the pop.
      */
-    private function blockingReadTimeout(?RecoveryDeadline $deadline, float $wait): float
+    protected function blockingReadTimeout(?RecoveryDeadline $deadline, float $wait): float
     {
         $timeout = $wait + $this->finiteReadTimeout();
 
@@ -152,10 +152,10 @@ trait RunsBlockingPops
      *
      * Without a limit the headroom would end the read before the wait does, and a slice would never end.
      */
-    private function finiteReadTimeout(): float
+    protected function finiteReadTimeout(): float
     {
         $configured = ReadTimeout::effective($this->client->getOption(Redis::OPT_READ_TIMEOUT));
 
-        return $configured > 0 ? $configured : self::NO_LIMIT_STANDIN_SECONDS;
+        return $configured > 0 ? $configured : static::NO_LIMIT_STANDIN_SECONDS;
     }
 }

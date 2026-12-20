@@ -15,14 +15,14 @@ use Redis;
  *
  * @internal
  */
-final class Subscription
+class Subscription
 {
     /**
      * The channels or patterns left, without phpredis's prefix.
      *
      * @var list<string>
      */
-    private array $left = [];
+    protected array $left = [];
 
     /**
      * @param  Redis  $client  The client it runs on; untyped, as Laravel's `$client` property is.
@@ -31,8 +31,8 @@ final class Subscription
      */
     public function __construct(
         public $client,
-        private readonly array $channels,
-        private readonly bool $patterns = false,
+        protected readonly array $channels,
+        protected readonly bool $patterns = false,
     ) {}
 
     /**
@@ -93,7 +93,7 @@ final class Subscription
     /**
      * @return list<string>
      */
-    private function remaining(): array
+    protected function remaining(): array
     {
         return array_values(array_diff($this->channels, $this->left));
     }
@@ -101,7 +101,7 @@ final class Subscription
     /**
      * @param  string  $name  The channel or pattern, as Redis names it, with phpredis's prefix.
      */
-    private function hasLeft(string $name): bool
+    protected function hasLeft(string $name): bool
     {
         return in_array($name, array_map(fn (string $channel): string => $this->client->_prefix($channel), $this->left), true);
     }

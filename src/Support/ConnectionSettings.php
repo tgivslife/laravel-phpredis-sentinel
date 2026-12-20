@@ -17,22 +17,22 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
  *
  * @internal
  */
-final class ConnectionSettings
+class ConnectionSettings
 {
     /**
      * The sentinel probe's connect and read timeout, in seconds, when `sentinel_timeout` is not set.
      */
-    private const float DEFAULT_SENTINEL_TIMEOUT = 0.5;
+    protected const float DEFAULT_SENTINEL_TIMEOUT = 0.5;
 
     /**
      * The data node's connect and read timeouts, in seconds, when they are not set.
      */
-    private const float DEFAULT_DATA_NODE_TIMEOUT = 2.0;
+    protected const float DEFAULT_DATA_NODE_TIMEOUT = 2.0;
 
     /**
      * The Sentinel settings, read on a Sentinel connection itself with the exact case.
      *
-     * @var list<string>
+     * @var non-empty-list<string>
      */
     public const array SENTINEL_SETTINGS = [
         'sentinel_hosts',
@@ -66,7 +66,7 @@ final class ConnectionSettings
      */
     public static function sentinelTimeout(array $config): float
     {
-        return self::positiveSeconds($config, 'sentinel_timeout', self::DEFAULT_SENTINEL_TIMEOUT);
+        return static::positiveSeconds($config, 'sentinel_timeout', static::DEFAULT_SENTINEL_TIMEOUT);
     }
 
     /**
@@ -81,7 +81,7 @@ final class ConnectionSettings
      */
     public static function dataNodeTimeout(array $config, string $key): float
     {
-        return self::positiveSeconds($config, $key, self::DEFAULT_DATA_NODE_TIMEOUT);
+        return static::positiveSeconds($config, $key, static::DEFAULT_DATA_NODE_TIMEOUT);
     }
 
     /**
@@ -96,7 +96,7 @@ final class ConnectionSettings
      */
     public static function sentinelUsername(array $config): string
     {
-        $username = self::string($config, 'sentinel_username', '');
+        $username = static::string($config, 'sentinel_username', '');
 
         if (preg_match('/[\s\x00]/', $username) === 1) {
             throw new SentinelConfigurationException(sprintf(
@@ -121,7 +121,7 @@ final class ConnectionSettings
      */
     public static function commandRetries(array $config): int
     {
-        return self::wholeNumber($config, 'command_retries', 0);
+        return static::wholeNumber($config, 'command_retries', 0);
     }
 
     /**
@@ -144,7 +144,7 @@ final class ConnectionSettings
                 '%s must be a whole number%s, 0 or more, %s given.',
                 $key,
                 $unit === '' ? '' : " of {$unit}",
-                self::describe($value),
+                static::describe($value),
             ));
         }
 
@@ -193,7 +193,7 @@ final class ConnectionSettings
      */
     public static function string(array $config, string $key, string $default): string
     {
-        return self::stringValue($config[$key] ?? $default, $key);
+        return static::stringValue($config[$key] ?? $default, $key);
     }
 
     /**
@@ -253,7 +253,7 @@ final class ConnectionSettings
      */
     public static function ensureNoSentinelKeysIn(string $place, array $options): void
     {
-        $key = self::firstSentinelKey($options);
+        $key = static::firstSentinelKey($options);
 
         if ($key !== null) {
             throw new SentinelConfigurationException(
@@ -275,7 +275,7 @@ final class ConnectionSettings
      */
     public static function ensureNoRetryKeysIn(string $place, array $options): void
     {
-        $key = self::firstUnknownKey($options, 'retry_', ['retry_interval']);
+        $key = static::firstUnknownKey($options, 'retry_', ['retry_interval']);
 
         if ($key !== null) {
             throw new SentinelConfigurationException(
@@ -292,7 +292,7 @@ final class ConnectionSettings
     public static function firstSentinelKey(array $settings): ?string
     {
         foreach (array_keys($settings) as $key) {
-            if (self::isSentinelKey($key)) {
+            if (static::isSentinelKey($key)) {
                 return $key;
             }
         }
@@ -312,7 +312,7 @@ final class ConnectionSettings
      */
     public static function ensureSentinelKeysAreKnown(array $config): void
     {
-        self::ensureKeysAreKnown($config, 'sentinel_', self::SENTINEL_SETTINGS, 'a Sentinel setting');
+        static::ensureKeysAreKnown($config, 'sentinel_', static::SENTINEL_SETTINGS, 'a Sentinel setting');
     }
 
     /**
@@ -328,7 +328,7 @@ final class ConnectionSettings
      */
     public static function ensureRetryKeysAreKnown(array $config): void
     {
-        self::ensureKeysAreKnown($config, 'retry_', [...self::RETRY_SETTINGS, 'retry_interval'], 'a retry setting');
+        static::ensureKeysAreKnown($config, 'retry_', [...static::RETRY_SETTINGS, 'retry_interval'], 'a retry setting');
     }
 
     /**
@@ -340,9 +340,9 @@ final class ConnectionSettings
      *
      * @throws SentinelConfigurationException When there is another such key.
      */
-    private static function ensureKeysAreKnown(array $config, string $prefix, array $settings, string $kind): void
+    protected static function ensureKeysAreKnown(array $config, string $prefix, array $settings, string $kind): void
     {
-        $key = self::firstUnknownKey($config, $prefix, $settings);
+        $key = static::firstUnknownKey($config, $prefix, $settings);
 
         if ($key !== null) {
             throw new SentinelConfigurationException(sprintf(
@@ -361,7 +361,7 @@ final class ConnectionSettings
      * @param  array<array-key, mixed>  $config
      * @param  list<string>  $known
      */
-    private static function firstUnknownKey(array $config, string $prefix, array $known): ?string
+    protected static function firstUnknownKey(array $config, string $prefix, array $known): ?string
     {
         foreach (array_keys($config) as $key) {
             if (is_string($key) && str_starts_with(strtolower($key), $prefix) && ! in_array($key, $known, true)) {
@@ -379,7 +379,7 @@ final class ConnectionSettings
      *
      * @throws SentinelConfigurationException When the setting is not a positive number.
      */
-    private static function positiveSeconds(array $config, string $key, float $default): float
+    protected static function positiveSeconds(array $config, string $key, float $default): float
     {
         $value = $config[$key] ?? $default;
         $seconds = is_numeric($value) ? (float) $value : null;
@@ -389,7 +389,7 @@ final class ConnectionSettings
             throw new SentinelConfigurationException(sprintf(
                 '%s must be a positive number of seconds, %s given%s',
                 $key,
-                self::describe($value),
+                static::describe($value),
                 $key === 'read_timeout' && $seconds !== null && $seconds < 0
                     ? '; subscribe() and psubscribe() already wait without a limit.'
                     : '.',
@@ -402,7 +402,7 @@ final class ConnectionSettings
     /**
      * A refused value for the message: as PHP code when it is a scalar, otherwise only its type.
      */
-    private static function describe(mixed $value): string
+    protected static function describe(mixed $value): string
     {
         return is_scalar($value) ? var_export($value, true) : get_debug_type($value);
     }

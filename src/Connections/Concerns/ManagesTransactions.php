@@ -24,19 +24,19 @@ trait ManagesTransactions
      * A transaction queued on phpredis directly, in a pipeline() callback say, is not seen: the WATCH it ends still
      * counts, holding back the retries of later commands until the connection sees one end.
      */
-    private bool $watching = false;
+    protected bool $watching = false;
 
     /**
      * Whether the pipeline open by hand holds a transaction's EXEC, queued after the last WATCH: sending it ends that
      * WATCH.
      */
-    private bool $watchEndsWithPipeline = false;
+    protected bool $watchEndsWithPipeline = false;
 
     /**
      * How many bytes phpredis had sent just before transaction() called for its EXEC; null until the attempt gets
      * there.
      */
-    private ?int $sentBeforeExec = null;
+    protected ?int $sentBeforeExec = null;
 
     /**
      * {@inheritdoc}
@@ -145,7 +145,7 @@ trait ManagesTransactions
      *
      * @phpstan-return ($callback is null ? Redis : array<array-key, mixed>|false)
      */
-    private function runPipeline(?callable $callback, bool $repeatable = false)
+    protected function runPipeline(?callable $callback, bool $repeatable = false)
     {
         return $this->retryOnFailure(
             fn () => $this->runOpened($this->client->pipeline(), $callback, pipelined: true),
@@ -163,12 +163,12 @@ trait ManagesTransactions
      *
      * @return Redis
      */
-    private function openTransaction()
+    protected function openTransaction()
     {
         try {
             return $this->client->multi();
         } catch (Throwable $exception) {
-            if (self::lostWatch($exception) && $this->retryPolicy->isRetryable($exception)) {
+            if (static::lostWatch($exception) && $this->retryPolicy->isRetryable($exception)) {
                 $this->abandonClient();
 
                 throw new UnretriedException($exception);
@@ -199,7 +199,7 @@ trait ManagesTransactions
      * @param  bool  $pipelined  Whether pipeline() opened it, so that its EXEC sends everything queued.
      * @return Redis|array<array-key, mixed>|false
      */
-    private function runOpened($opened, ?callable $callback, bool $pipelined = false)
+    protected function runOpened($opened, ?callable $callback, bool $pipelined = false)
     {
         if ($callback === null) {
             // Sent on phpredis directly, its EXEC never reaches command(): see reclaimHandedOut().
@@ -214,10 +214,10 @@ trait ManagesTransactions
         $sends = false;
 
         try {
-            self::runCallback($opened, $callback);
+            static::runCallback($opened, $callback);
 
             if (! $pipelined) {
-                $this->sentBeforeExec = self::transferredBytes($opened)[0];
+                $this->sentBeforeExec = static::transferredBytes($opened)[0];
             }
 
             $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
@@ -225,11 +225,11 @@ trait ManagesTransactions
             $result = $opened->exec();
 
             if ($result === false && $sends) {
-                self::raiseIfCutOff($opened, 'exec', microtime(true) - $start);
+                static::raiseIfCutOff($opened, 'exec', microtime(true) - $start);
             }
         } catch (Throwable $exception) {
             if ($opened->getMode() !== Redis::ATOMIC) {
-                self::discardOrClose($opened);
+                static::discardOrClose($opened);
             } elseif ($sends) {
                 $this->giveUpOutOfStep($opened, retried: $this->retryPolicy->isRetryable($exception));
             }
@@ -252,12 +252,12 @@ trait ManagesTransactions
      *
      * @param  Redis  $opened  Untyped, as Laravel's `$client` property is.
      */
-    private static function runCallback($opened, callable $callback): void
+    protected static function runCallback($opened, callable $callback): void
     {
         try {
             $callback($opened);
         } catch (Throwable $exception) {
-            throw self::failedOn($opened, $exception) ? $exception : new UnretriedException($exception);
+            throw static::failedOn($opened, $exception) ? $exception : new UnretriedException($exception);
         }
     }
 
@@ -267,7 +267,7 @@ trait ManagesTransactions
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function startWatch(string $method, array $parameters): mixed
+    protected function startWatch(string $method, array $parameters): mixed
     {
         $result = $this->runWithRetries($method, $parameters);
 
@@ -285,7 +285,7 @@ trait ManagesTransactions
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function endWatch(string $method, array $parameters): mixed
+    protected function endWatch(string $method, array $parameters): mixed
     {
         $result = $this->runWithRetries($method, $parameters);
 
@@ -299,7 +299,7 @@ trait ManagesTransactions
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function endTransaction(string $method, array $parameters): mixed
+    protected function endTransaction(string $method, array $parameters): mixed
     {
         try {
             return $this->runWithRetries($method, $parameters);
@@ -319,7 +319,7 @@ trait ManagesTransactions
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function sendPipeline(string $method, array $parameters): mixed
+    protected function sendPipeline(string $method, array $parameters): mixed
     {
         $client = $this->client;
 
@@ -355,7 +355,7 @@ trait ManagesTransactions
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function dropPipeline(string $method, array $parameters): mixed
+    protected function dropPipeline(string $method, array $parameters): mixed
     {
         $result = $this->runWithRetries($method, $parameters);
 
@@ -371,7 +371,7 @@ trait ManagesTransactions
      * A WATCH ends with its socket, and the flag is cleared here: phpredis reconnects on the next command, to a socket
      * that watches nothing. A socket that died unnoticed still reports connected, and its WATCH counts as lost.
      */
-    private function openedByHand(): bool
+    protected function openedByHand(): bool
     {
         if ($this->watching && ! $this->client->isConnected()) {
             $this->watching = false;
@@ -387,13 +387,13 @@ trait ManagesTransactions
      * too; a pipeline is dropped, and a WATCH it leaves on the server is ended, since a persistent socket would carry
      * it into the next connection. Each is best-effort: the socket may be gone.
      */
-    private function abandonClient(): void
+    protected function abandonClient(): void
     {
         $client = $this->client;
         $mode = $client->getMode();
 
         if ($mode === Redis::MULTI) {
-            self::discardOrClose($client);
+            static::discardOrClose($client);
         } else {
             // A pipeline's DISCARD only drops what it queued here; the server has seen none of it.
             if ($mode === Redis::PIPELINE) {
@@ -401,7 +401,7 @@ trait ManagesTransactions
             }
 
             if ($this->watching && $client->isConnected()) {
-                self::bestEffort(fn () => $client->unwatch());
+                static::bestEffort(fn () => $client->unwatch());
             }
         }
 
@@ -417,12 +417,12 @@ trait ManagesTransactions
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */
-    private static function discardOrClose($client): void
+    protected static function discardOrClose($client): void
     {
-        self::bestEffort(fn () => $client->discard());
+        static::bestEffort(fn () => $client->discard());
 
         if ($client->getMode() !== Redis::ATOMIC) {
-            self::bestEffort(fn () => $client->close());
+            static::bestEffort(fn () => $client->close());
         }
     }
 
@@ -430,7 +430,7 @@ trait ManagesTransactions
      * Whether phpredis reports the connection lost with a transaction or a WATCH open on it, which it knows of even
      * for a WATCH sent on the client itself.
      */
-    private static function lostWatch(Throwable $exception): bool
+    protected static function lostWatch(Throwable $exception): bool
     {
         return str_contains($exception->getMessage(), 'MULTI/watching mode');
     }

@@ -11,7 +11,7 @@ use Redis;
  *
  * @internal
  */
-final class Operation
+class Operation
 {
     /**
      * Whether the last attempt may have run.

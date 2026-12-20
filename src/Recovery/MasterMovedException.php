@@ -12,7 +12,7 @@ use RedisException;
  *
  * @internal
  */
-final class MasterMovedException extends RedisException
+class MasterMovedException extends RedisException
 {
     public function __construct(RedisException $refusal)
     {

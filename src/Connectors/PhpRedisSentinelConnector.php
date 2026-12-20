@@ -44,7 +44,7 @@ use WeakMap;
  *
  * @internal
  */
-final class PhpRedisSentinelConnector extends PhpRedisConnector
+class PhpRedisSentinelConnector extends PhpRedisConnector
 {
     /**
      * Configuration keys consumed by discovery, removed before a data-node client is built.
@@ -54,7 +54,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @var list<string>
      */
-    private const array SENTINEL_CONFIG_KEYS = [
+    protected const array SENTINEL_CONFIG_KEYS = [
         'url',
         ...ConnectionSettings::SENTINEL_SETTINGS,
         ...ConnectionSettings::RETRY_SETTINGS,
@@ -66,16 +66,16 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @var array<string, true>
      */
-    private const array SETUP_COMMAND_KEYS = ['password' => true, 'database' => true, 'name' => true];
+    protected const array SETUP_COMMAND_KEYS = ['password' => true, 'database' => true, 'name' => true];
 
-    private readonly SentinelClientFactory $sentinelClients;
+    protected readonly SentinelClientFactory $sentinelClients;
 
-    private readonly MasterResolver $resolver;
+    protected readonly MasterResolver $resolver;
 
     /**
      * @var Closure(array<array-key, mixed>): Redis
      */
-    private readonly Closure $clients;
+    protected readonly Closure $clients;
 
     /**
      * The address each client was opened on, as the sentinels named it. phpredis would reconnect a closed client to
@@ -83,7 +83,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @var WeakMap<Redis, array{0: string, 1: int}>
      */
-    private readonly WeakMap $nodes;
+    protected readonly WeakMap $nodes;
 
     /**
      * Clients come from SentinelClientFactory::make() and Laravel's createClient() unless a test passes its own.
@@ -95,10 +95,10 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * @param  MonotonicClock  $clock  Measures and paces the retry budget.
      */
     public function __construct(
-        private readonly LoggerInterface $logger,
+        protected readonly LoggerInterface $logger,
         ?Closure $sentinels = null,
         ?Closure $clients = null,
-        private readonly MonotonicClock $clock = new SystemClock,
+        protected readonly MonotonicClock $clock = new SystemClock,
     ) {
         $this->sentinelClients = new SentinelClientFactory;
         $this->resolver = new MasterResolver($sentinels ?? $this->sentinelClients->make(...), $clock);
@@ -139,7 +139,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         return new PhpRedisSentinelConnection(
             $this->firstClient($connector, $policy),
             $connector,
-            self::withoutDiscoveryKeys($settings->config),
+            static::withoutDiscoveryKeys($settings->config),
             $policy,
             $this->logger,
             named: ! empty($settings->clientConfig['name']),
@@ -155,7 +155,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelConfigurationException When one is unusable, or set where it is not read.
      */
-    private function readSettings(array $config, array $options): SentinelConfiguration
+    protected function readSettings(array $config, array $options): SentinelConfiguration
     {
         $formattedOptions = $config['options'] ?? [];
         unset($config['options']);
@@ -164,8 +164,8 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
             throw new SentinelConfigurationException(sprintf('options must be an array, %s given.', get_debug_type($formattedOptions)));
         }
 
-        self::ensureNoAddressIn("the connection's options", $formattedOptions);
-        self::ensureNoAddressIn('the global Redis options', $options);
+        static::ensureNoAddressIn("the connection's options", $formattedOptions);
+        static::ensureNoAddressIn('the global Redis options', $options);
         ConnectionSettings::ensureNoSentinelKeysIn("the connection's options", $formattedOptions);
         ConnectionSettings::ensureNoSentinelKeysIn('the global Redis options', $options);
         ConnectionSettings::ensureNoRetryKeysIn("the connection's options", $formattedOptions);
@@ -185,7 +185,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         $checkInterval = ConnectionSettings::wholeNumber($config, 'sentinel_check_interval', 1000, 'milliseconds');
         $cacheKey = MasterResolver::cacheKey($service, $hosts, $config);
 
-        $clientConfig = array_merge(self::withoutDiscoveryKeys($config), $options, $formattedOptions);
+        $clientConfig = array_merge(static::withoutDiscoveryKeys($config), $options, $formattedOptions);
         $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
         $readTimeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'read_timeout');
 
@@ -206,7 +206,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @param  Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis  $connector
      */
-    private function firstClient(Closure $connector, SentinelRetryPolicy $policy): Redis
+    protected function firstClient(Closure $connector, SentinelRetryPolicy $policy): Redis
     {
         $refresh = false;
 
@@ -230,7 +230,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @return Closure(Redis): Redis
      */
-    private function follower(SentinelConfiguration $settings, MasterCheck $check): Closure
+    protected function follower(SentinelConfiguration $settings, MasterCheck $check): Closure
     {
         $ask = function (string $host, int $port, RecoveryDeadline $deadline) use ($settings): ?array {
             try {
@@ -256,7 +256,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws Throwable When no node can be used; a failure that is not failover-class at once.
      */
-    private function connectToMaster(
+    protected function connectToMaster(
         SentinelConfiguration $settings,
         SentinelRetryPolicy $policy,
         ?MasterCheck $check,
@@ -300,9 +300,9 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * @param  array<string, mixed>  $config
      * @return array<string, mixed>
      */
-    private static function withoutDiscoveryKeys(array $config): array
+    protected static function withoutDiscoveryKeys(array $config): array
     {
-        return array_diff_key($config, array_flip(self::SENTINEL_CONFIG_KEYS));
+        return array_diff_key($config, array_flip(static::SENTINEL_CONFIG_KEYS));
     }
 
     /**
@@ -314,7 +314,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelConfigurationException When the array sets `host` or `port`, even to null.
      */
-    private static function ensureNoAddressIn(string $place, array $options): void
+    protected static function ensureNoAddressIn(string $place, array $options): void
     {
         foreach (['host', 'port'] as $key) {
             if (array_key_exists($key, $options)) {
@@ -353,10 +353,10 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws Throwable When the node cannot be reached, refuses the setup or is not the master.
      */
-    private function openClient(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline, bool $checkRole): Redis
+    protected function openClient(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline, bool $checkRole): Redis
     {
         $client = ($this->clients)($this->clampClientTimeouts(
-            ['host' => $host, 'port' => $port] + array_diff_key($settings->clientConfig, self::SETUP_COMMAND_KEYS), $settings, $deadline,
+            ['host' => $host, 'port' => $port] + array_diff_key($settings->clientConfig, static::SETUP_COMMAND_KEYS), $settings, $deadline,
         ));
 
         try {
@@ -388,13 +388,13 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * @throws SentinelDiscoveryException Retryable: the deadline was spent before a stage started.
      * @throws SentinelConfigurationException When a credential or the database is not a scalar.
      */
-    private function sendSetupCommands(Redis $client, SentinelConfiguration $settings, ?RecoveryDeadline $deadline, string $node): void
+    protected function sendSetupCommands(Redis $client, SentinelConfiguration $settings, ?RecoveryDeadline $deadline, string $node): void
     {
         $config = $settings->clientConfig;
         $readTimeout = $settings->readTimeout;
 
         if (! empty($config['password'])) {
-            $credentials = self::credentials($config);
+            $credentials = static::credentials($config);
 
             $this->stage($client, $readTimeout, $deadline, "AUTH on [{$node}]", static function () use ($client, $credentials): void {
                 $client->auth($credentials);
@@ -426,7 +426,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelDiscoveryException Retryable, so the retry policy decides; on a spent budget it gives up.
      */
-    private function stage(Redis $client, float $readTimeout, ?RecoveryDeadline $deadline, string $name, Closure $run): void
+    protected function stage(Redis $client, float $readTimeout, ?RecoveryDeadline $deadline, string $name, Closure $run): void
     {
         if ($deadline !== null) {
             if ($deadline->spent()) {
@@ -452,7 +452,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelConfigurationException When a credential is not a scalar.
      */
-    private static function credentials(array $config): string|array
+    protected static function credentials(array $config): string|array
     {
         $username = $config['username'] ?? null;
         $password = $config['password'] ?? null;
@@ -477,7 +477,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelDiscoveryException Retryable: the promotion has not landed yet.
      */
-    private function assertMaster(Redis $client, string $host, int $port): void
+    protected function assertMaster(Redis $client, string $host, int $port): void
     {
         $node = "{$host}:{$port}";
 
@@ -507,7 +507,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      * @param  array<array-key, mixed>  $config
      * @return array<array-key, mixed>
      */
-    private function clampClientTimeouts(array $config, SentinelConfiguration $settings, ?RecoveryDeadline $deadline): array
+    protected function clampClientTimeouts(array $config, SentinelConfiguration $settings, ?RecoveryDeadline $deadline): array
     {
         if ($deadline !== null) {
             $config['timeout'] = $deadline->clamp($settings->timeout);

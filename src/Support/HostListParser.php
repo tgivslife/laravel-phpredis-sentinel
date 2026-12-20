@@ -14,11 +14,11 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
  *
  * @internal
  */
-final readonly class HostListParser
+readonly class HostListParser
 {
     public function __construct(
-        private string $source,
-        private int $defaultPort,
+        protected string $source,
+        protected int $defaultPort,
     ) {}
 
     /**
@@ -60,7 +60,7 @@ final readonly class HostListParser
      *
      * @throws SentinelConfigurationException When the host is empty, the entry is malformed or the port is illegal.
      */
-    private function parseHost(string $segment): array
+    protected function parseHost(string $segment): array
     {
         if (str_starts_with($segment, '[')) {
             $close = strpos($segment, ']');
@@ -73,7 +73,7 @@ final readonly class HostListParser
 
             $host = $this->nonEmptyHost(substr($segment, 1, $close - 1), $segment);
 
-            if (str_contains($host, ':') && ! self::isIpv6Address($host)) {
+            if (str_contains($host, ':') && ! static::isIpv6Address($host)) {
                 throw new SentinelConfigurationException(
                     "Malformed host [{$segment}] in {$this->source} - brackets hold an IPv6 address; the port goes after them, as in [fd00::1]:{$this->defaultPort}."
                 );
@@ -97,7 +97,7 @@ final readonly class HostListParser
         }
 
         if ($colon !== strpos($segment, ':')) {
-            if (! self::isIpv6Address($segment)) {
+            if (! static::isIpv6Address($segment)) {
                 throw new SentinelConfigurationException(
                     "Malformed host [{$segment}] in {$this->source} - only an IPv6 address holds several colons,"
                     ." and with a port it needs brackets, as in [fd00::1]:{$this->defaultPort}."
@@ -116,7 +116,7 @@ final readonly class HostListParser
      * PHP's validation refuses a zone ID, so only the address before it is validated; the zone ID itself must not be
      * empty or hold a colon, or `fe80::1%eth0:26380`, a port without its brackets, would pass as one.
      */
-    private static function isIpv6Address(string $host): bool
+    protected static function isIpv6Address(string $host): bool
     {
         [$address, $zone] = explode('%', $host, 2) + [1 => null];
 
@@ -129,7 +129,7 @@ final readonly class HostListParser
      *
      * @throws SentinelConfigurationException When the host is empty.
      */
-    private function nonEmptyHost(string $host, string $segment): string
+    protected function nonEmptyHost(string $host, string $segment): string
     {
         if ($host === '') {
             throw new SentinelConfigurationException("Empty host in {$this->source} entry [{$segment}].");
@@ -145,7 +145,7 @@ final readonly class HostListParser
      *
      * @throws SentinelConfigurationException When a port is present but is not a legal TCP port.
      */
-    private function parsePort(string $port, string $segment): int
+    protected function parsePort(string $port, string $segment): int
     {
         if ($port === '') {
             return $this->defaultPort;

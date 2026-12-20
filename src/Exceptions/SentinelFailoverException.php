@@ -20,4 +20,4 @@ use RedisException;
  *
  * @api
  */
-final class SentinelFailoverException extends RedisException {}
+class SentinelFailoverException extends RedisException {}

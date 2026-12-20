@@ -13,7 +13,7 @@ use Throwable;
  *
  * @internal
  */
-final class UnretriedException extends RuntimeException
+class UnretriedException extends RuntimeException
 {
     public function __construct(public readonly Throwable $failure)
     {

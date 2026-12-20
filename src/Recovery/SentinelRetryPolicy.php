@@ -36,7 +36,7 @@ use Throwable;
  *
  * @internal
  */
-final class SentinelRetryPolicy
+class SentinelRetryPolicy
 {
     /**
      * Message fragments that mean "the master is gone: rediscover and retry", matched case-insensitively on a
@@ -62,7 +62,7 @@ final class SentinelRetryPolicy
      *
      * @var list<string>
      */
-    private const array RETRYABLE_ERROR_FRAGMENTS = [
+    protected const array RETRYABLE_ERROR_FRAGMENTS = [
         ':bad length',
         'actively refused',
         "can't write against a read only replica",
@@ -101,12 +101,12 @@ final class SentinelRetryPolicy
      * @param  MonotonicClock  $clock  Measures the budget and waits out the delay.
      */
     public function __construct(
-        private readonly LoggerInterface $logger,
-        private readonly int $attempts = 3,
-        private readonly int $delayMs = 500,
-        private readonly int $deadlineMs = 5000,
-        private readonly bool $blocking = false,
-        private readonly MonotonicClock $clock = new SystemClock,
+        protected readonly LoggerInterface $logger,
+        protected readonly int $attempts = 3,
+        protected readonly int $delayMs = 500,
+        protected readonly int $deadlineMs = 5000,
+        protected readonly bool $blocking = false,
+        protected readonly MonotonicClock $clock = new SystemClock,
     ) {}
 
     /**
@@ -211,7 +211,7 @@ final class SentinelRetryPolicy
                 $this->elapsedMs($startedAt),
                 $outcome === null ? '' : ", {$outcome()}",
                 $exception->getMessage(),
-                self::rediscoveryClause($rediscoveryFailure),
+                static::rediscoveryClause($rediscoveryFailure),
             ));
 
             $rediscoveryFailure = $this->rediscover($onRetry, $deadline, $rediscoveryFailure);
@@ -245,13 +245,13 @@ final class SentinelRetryPolicy
             return false;
         }
 
-        return Str::contains($exception->getMessage(), self::RETRYABLE_ERROR_FRAGMENTS, ignoreCase: true);
+        return Str::contains($exception->getMessage(), static::RETRYABLE_ERROR_FRAGMENTS, ignoreCase: true);
     }
 
     /**
      * The deadline for a run starting at the given instant; null when there is no bound or the operation blocks.
      */
-    private function deadlineFrom(int $startedAtNs): ?RecoveryDeadline
+    protected function deadlineFrom(int $startedAtNs): ?RecoveryDeadline
     {
         return ! $this->blocking && $this->deadlineMs > 0
             ? RecoveryDeadline::after($this->clock, $startedAtNs, $this->deadlineMs)
@@ -262,7 +262,7 @@ final class SentinelRetryPolicy
      * Whether a failover-class failure is raised rather than retried: the operation must not be sent again, retries
      * are disabled, or the budget is spent.
      */
-    private function mustGiveUp(Throwable $exception, int $attempts, ?RecoveryDeadline $deadline): bool
+    protected function mustGiveUp(Throwable $exception, int $attempts, ?RecoveryDeadline $deadline): bool
     {
         return $exception instanceof MayHaveRunException
             || PhpRedisSentinel::retriesDisabled()
@@ -278,7 +278,7 @@ final class SentinelRetryPolicy
      *
      * @param  callable(?RecoveryDeadline): ?string  $onRetry
      */
-    private function rediscover(callable $onRetry, ?RecoveryDeadline $deadline, ?string $lastFailure): ?string
+    protected function rediscover(callable $onRetry, ?RecoveryDeadline $deadline, ?string $lastFailure): ?string
     {
         if ($this->delayMs > 0) {
             $this->clock->sleep($this->delayMs);
@@ -287,7 +287,7 @@ final class SentinelRetryPolicy
         return $deadline?->spent() ? $lastFailure : $onRetry($deadline);
     }
 
-    private function exhausted(string $context, int $attempts, int $startedAt, Throwable $exception, ?string $rediscoveryFailure): SentinelFailoverException
+    protected function exhausted(string $context, int $attempts, int $startedAt, Throwable $exception, ?string $rediscoveryFailure): SentinelFailoverException
     {
         return new SentinelFailoverException(sprintf(
             'Redis sentinel %s gave up after %d %s and %dms: %s%s',
@@ -296,7 +296,7 @@ final class SentinelRetryPolicy
             $attempts === 1 ? 'retry' : 'retries',
             $this->elapsedMs($startedAt),
             $exception->getMessage(),
-            self::rediscoveryClause($rediscoveryFailure),
+            static::rediscoveryClause($rediscoveryFailure),
         ), 0, $exception);
     }
 
@@ -304,7 +304,7 @@ final class SentinelRetryPolicy
      * The suffix naming the last rediscovery's failure, after the attempt's own error so the message keeps its prefix;
      * empty on the first attempt and after a rediscovery that succeeded.
      */
-    private static function rediscoveryClause(?string $failure): string
+    protected static function rediscoveryClause(?string $failure): string
     {
         return $failure === null ? '' : "; last rediscovery failed: {$failure}";
     }
@@ -313,7 +313,7 @@ final class SentinelRetryPolicy
      * Whether another attempt, counting the delay before it, would outlive the deadline.
      * Never without one: blocking operations, whose elapsed time is healthy subscription time, and a budget with no wall-clock bound.
      */
-    private function deadlineWouldPass(?RecoveryDeadline $deadline): bool
+    protected function deadlineWouldPass(?RecoveryDeadline $deadline): bool
     {
         return $deadline !== null && $this->delayMs >= $deadline->remainingMs();
     }
@@ -324,12 +324,12 @@ final class SentinelRetryPolicy
      *
      * Ordinary commands never qualify: one that runs this long and then fails is what the deadline exists to stop.
      */
-    private function attemptDidWork(int $attemptStartedAt): bool
+    protected function attemptDidWork(int $attemptStartedAt): bool
     {
         return $this->blocking && $this->elapsedMs($attemptStartedAt) >= max($this->deadlineMs, 1000);
     }
 
-    private function elapsedMs(int $startedAt): int
+    protected function elapsedMs(int $startedAt): int
     {
         return intdiv($this->clock->now() - $startedAt, 1_000_000);
     }

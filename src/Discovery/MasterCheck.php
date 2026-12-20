@@ -27,25 +27,25 @@ use Throwable;
  *
  * @internal
  */
-final class MasterCheck
+class MasterCheck
 {
     /**
      * How many times as long as a check took the process goes without another: at most a twentieth of its time goes
      * into them.
      */
-    private const int REST = 20;
+    protected const int REST = 20;
 
     /**
      * The node most sentinels named at the last check; null if they named none, or it has been found wrong since.
      *
      * @var array{0: string, 1: int}|null
      */
-    private ?array $master = null;
+    protected ?array $master = null;
 
     /**
      * When the next check is due, in nanoseconds on the clock.
      */
-    private int $dueAt;
+    protected int $dueAt;
 
     /**
      * @param  array<int, array{0: string, 1: int}>  $hosts  The sentinels, in the order they are asked.
@@ -53,10 +53,10 @@ final class MasterCheck
      * @param  float  $timeout  How long a check may take, in seconds.
      */
     public function __construct(
-        private array $hosts,
-        private readonly int $intervalMs,
-        private readonly float $timeout,
-        private readonly MonotonicClock $clock,
+        protected array $hosts,
+        protected readonly int $intervalMs,
+        protected readonly float $timeout,
+        protected readonly MonotonicClock $clock,
     ) {
         $this->dueAt = $clock->now() + $intervalMs * 1_000_000;
     }
@@ -98,7 +98,7 @@ final class MasterCheck
             return $client;
         } finally {
             $now = $this->clock->now();
-            $this->dueAt = $now + max($this->intervalMs * 1_000_000, self::REST * ($now - $startedAt));
+            $this->dueAt = $now + max($this->intervalMs * 1_000_000, static::REST * ($now - $startedAt));
         }
     }
 
@@ -120,7 +120,7 @@ final class MasterCheck
      * @param  Closure(string, int, RecoveryDeadline): (array{0: string, 1: int}|null)  $ask
      * @return array{0: string, 1: int}|null
      */
-    private function namedByMost(Closure $ask, RecoveryDeadline $deadline): ?array
+    protected function namedByMost(Closure $ask, RecoveryDeadline $deadline): ?array
     {
         $most = intdiv(count($this->hosts), 2) + 1;
         $named = [];

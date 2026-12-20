@@ -24,7 +24,7 @@ use Throwable;
  *
  * @internal
  */
-final class MasterResolver
+class MasterResolver
 {
     /**
      * Per-process master address cache: cacheKey() => [host, port].
@@ -35,7 +35,7 @@ final class MasterResolver
      *
      * @var array<string, array{0: string, 1: int}>
      */
-    private static array $masters = [];
+    protected static array $masters = [];
 
     /**
      * Per-process checks of the master, one for each cacheKey() and the settings that pace it, so that the connections
@@ -43,15 +43,15 @@ final class MasterResolver
      *
      * @var array<string, MasterCheck>
      */
-    private static array $checks = [];
+    protected static array $checks = [];
 
     /**
      * @param  Closure(string, int, array<string, mixed>): RedisSentinel  $sentinels  One sentinel's client.
      * @param  MonotonicClock  $clock  Paces the checks of the master.
      */
     public function __construct(
-        private readonly Closure $sentinels,
-        private readonly MonotonicClock $clock,
+        protected readonly Closure $sentinels,
+        protected readonly MonotonicClock $clock,
     ) {}
 
     /**
@@ -103,8 +103,8 @@ final class MasterResolver
      */
     public function candidates(SentinelConfiguration $settings, bool $refresh, ?RecoveryDeadline $deadline): Generator
     {
-        if (! $refresh && isset(self::$masters[$settings->cacheKey])) {
-            yield self::$masters[$settings->cacheKey];
+        if (! $refresh && isset(static::$masters[$settings->cacheKey])) {
+            yield static::$masters[$settings->cacheKey];
 
             return;
         }
@@ -133,7 +133,7 @@ final class MasterResolver
         }
 
         if ($named === []) {
-            throw self::unresolved($settings, $failures);
+            throw static::unresolved($settings, $failures);
         }
     }
 
@@ -150,7 +150,7 @@ final class MasterResolver
         $config = $settings->config;
         $config['sentinel_timeout'] = $deadline?->clamp($settings->sentinelTimeout) ?? $settings->sentinelTimeout;
 
-        return self::usableAddress(($this->sentinels)($host, $port, $config)->getMasterAddrByName($settings->service));
+        return static::usableAddress(($this->sentinels)($host, $port, $config)->getMasterAddrByName($settings->service));
     }
 
     /**
@@ -158,7 +158,7 @@ final class MasterResolver
      */
     public function remember(SentinelConfiguration $settings, string $host, int $port): void
     {
-        self::$masters[$settings->cacheKey] = [$host, $port];
+        static::$masters[$settings->cacheKey] = [$host, $port];
     }
 
     /**
@@ -167,8 +167,8 @@ final class MasterResolver
      */
     public function forget(SentinelConfiguration $settings, string $host, int $port): void
     {
-        if ((self::$masters[$settings->cacheKey] ?? null) === [$host, $port]) {
-            unset(self::$masters[$settings->cacheKey]);
+        if ((static::$masters[$settings->cacheKey] ?? null) === [$host, $port]) {
+            unset(static::$masters[$settings->cacheKey]);
         }
     }
 
@@ -181,7 +181,7 @@ final class MasterResolver
             return null;
         }
 
-        return self::$checks["{$settings->cacheKey}|{$settings->checkInterval}|{$settings->sentinelTimeout}"]
+        return static::$checks["{$settings->cacheKey}|{$settings->checkInterval}|{$settings->sentinelTimeout}"]
             ??= new MasterCheck($settings->hosts, $settings->checkInterval, $settings->sentinelTimeout, $this->clock);
     }
 
@@ -190,8 +190,8 @@ final class MasterResolver
      */
     public static function flushState(): void
     {
-        self::$masters = [];
-        self::$checks = [];
+        static::$masters = [];
+        static::$checks = [];
     }
 
     /**
@@ -209,7 +209,7 @@ final class MasterResolver
         return new SentinelDiscoveryException(sprintf(
             'No Redis master the sentinels name for service [%s] can be used: %s',
             $service,
-            self::listFailures($failures),
+            static::listFailures($failures),
         ), anySentinelAnswered: true);
     }
 
@@ -221,7 +221,7 @@ final class MasterResolver
      * @throws RedisException When it does not answer; a SentinelDiscoveryException when it names no usable master, or
      *                        the deadline was spent before or while it was asked.
      */
-    private function ask(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): array
+    protected function ask(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): array
     {
         if ($deadline?->spent()) {
             throw new SentinelDiscoveryException('not tried: the recovery deadline was spent');
@@ -245,7 +245,7 @@ final class MasterResolver
      *
      * @param  list<array{0: string, 1: RedisException}>  $failures  Each sentinel's address and failure.
      */
-    private static function unresolved(SentinelConfiguration $settings, array $failures): SentinelDiscoveryException
+    protected static function unresolved(SentinelConfiguration $settings, array $failures): SentinelDiscoveryException
     {
         $exceptions = array_column($failures, 1);
         $answered = array_filter($exceptions, static fn (RedisException $exception): bool => $exception instanceof SentinelDiscoveryException && $exception->anySentinelAnswered);
@@ -254,15 +254,15 @@ final class MasterResolver
         return new SentinelDiscoveryException(sprintf(
             'Unable to resolve the Redis master for service [%s] from any configured sentinel: %s%s',
             $settings->service,
-            self::listFailures($failures),
-            self::tlsHint($settings->config, everySentinelWentAway: count($wentAway) === count($failures)),
+            static::listFailures($failures),
+            static::tlsHint($settings->config, everySentinelWentAway: count($wentAway) === count($failures)),
         ), anySentinelAnswered: $answered !== []);
     }
 
     /**
      * @param  list<array{0: string, 1: Throwable}>  $failures  Each server's address and failure.
      */
-    private static function listFailures(array $failures): string
+    protected static function listFailures(array $failures): string
     {
         return implode('; ', array_map(
             static fn (array $failure): string => "{$failure[0]} ({$failure[1]->getMessage()})",
@@ -276,9 +276,9 @@ final class MasterResolver
      *
      * @param  array<string, mixed>  $config
      */
-    private static function tlsHint(array $config, bool $everySentinelWentAway): string
+    protected static function tlsHint(array $config, bool $everySentinelWentAway): string
     {
-        return $everySentinelWentAway && self::usesSentinelTls($config)
+        return $everySentinelWentAway && static::usesSentinelTls($config)
             ? '; with sentinel TLS configured, a failed handshake reads the same way: check that sentinel_context'
                 .' trusts the sentinels\' certificates and matches the name they are for'
             : '';
@@ -289,7 +289,7 @@ final class MasterResolver
      *
      * @param  array<string, mixed>  $config
      */
-    private static function usesSentinelTls(array $config): bool
+    protected static function usesSentinelTls(array $config): bool
     {
         return ConnectionSettings::string($config, 'sentinel_scheme', '') !== '' || isset($config['sentinel_context']);
     }
@@ -301,7 +301,7 @@ final class MasterResolver
      *
      * @return array{0: string, 1: int}|null
      */
-    private static function usableAddress(mixed $address): ?array
+    protected static function usableAddress(mixed $address): ?array
     {
         if (! is_array($address) || ! isset($address[0], $address[1])
             || ! is_scalar($address[0]) || ! is_numeric($address[1])) {

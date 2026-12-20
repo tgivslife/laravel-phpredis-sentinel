@@ -9,7 +9,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Recovery;
  *
  * @internal
  */
-final class SystemClock implements MonotonicClock
+class SystemClock implements MonotonicClock
 {
     #[\Override]
     public function now(): int

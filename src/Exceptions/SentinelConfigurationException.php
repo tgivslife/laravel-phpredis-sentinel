@@ -16,4 +16,4 @@ use InvalidArgumentException;
  *
  * @api
  */
-final class SentinelConfigurationException extends InvalidArgumentException {}
+class SentinelConfigurationException extends InvalidArgumentException {}

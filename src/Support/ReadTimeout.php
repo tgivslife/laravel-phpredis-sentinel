@@ -12,7 +12,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Support;
  *
  * @internal
  */
-final class ReadTimeout
+class ReadTimeout
 {
     /**
      * The effective read timeout in seconds: `default_socket_timeout` for 0, any other number as it is.

@@ -9,14 +9,12 @@ namespace Tgi\LaravelPhpRedisSentinel;
  *
  * @api
  */
-final class PhpRedisSentinel
+class PhpRedisSentinel
 {
     /**
      * Whether the failover retries are disabled, process-wide.
      */
-    private static bool $retriesDisabled = false;
-
-    private function __construct() {}
+    protected static bool $retriesDisabled = false;
 
     /**
      * Run a callback without the package's failover retries, connecting included, and return its result, so that a
@@ -33,14 +31,14 @@ final class PhpRedisSentinel
      */
     public static function withoutRetries(callable $callback): mixed
     {
-        $previous = self::$retriesDisabled;
+        $previous = static::$retriesDisabled;
 
-        self::$retriesDisabled = true;
+        static::$retriesDisabled = true;
 
         try {
             return $callback();
         } finally {
-            self::$retriesDisabled = $previous;
+            static::$retriesDisabled = $previous;
         }
     }
 
@@ -52,6 +50,6 @@ final class PhpRedisSentinel
      */
     public static function retriesDisabled(): bool
     {
-        return self::$retriesDisabled;
+        return static::$retriesDisabled;
     }
 }

@@ -15,7 +15,7 @@ use RuntimeException;
  *
  * @internal
  */
-final class PhpRedisVersion
+class PhpRedisVersion
 {
     /**
      * The lowest phpredis release supported: the lower bound of `ext-redis` in composer.json.
@@ -36,14 +36,14 @@ final class PhpRedisVersion
         if ($installed === false) {
             throw new RuntimeException(sprintf(
                 'Redis Sentinel connections need the phpredis extension %s or later, and it is not loaded.',
-                self::MINIMUM,
+                static::MINIMUM,
             ));
         }
 
-        if (version_compare($installed, self::MINIMUM, '<')) {
+        if (version_compare($installed, static::MINIMUM, '<')) {
             throw new RuntimeException(sprintf(
                 'Redis Sentinel connections need phpredis %s or later; %s is loaded.',
-                self::MINIMUM,
+                static::MINIMUM,
                 $installed,
             ));
         }

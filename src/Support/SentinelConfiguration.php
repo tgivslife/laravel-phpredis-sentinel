@@ -10,7 +10,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Support;
  *
  * @internal
  */
-final readonly class SentinelConfiguration
+readonly class SentinelConfiguration
 {
     /**
      * @param  array<string, mixed>  $config  The connection's entry without its options: what the sentinels' clients

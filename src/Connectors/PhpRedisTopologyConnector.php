@@ -20,15 +20,15 @@ use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
  *
  * @internal
  */
-final class PhpRedisTopologyConnector implements Connector
+class PhpRedisTopologyConnector implements Connector
 {
     /**
      * @param  Connector  $sentinel  The connector for connections with `sentinel_hosts`.
      * @param  Connector  $standalone  Laravel's phpredis connector, for every other connection and every Cluster.
      */
     public function __construct(
-        private readonly Connector $sentinel,
-        private readonly Connector $standalone = new PhpRedisConnector,
+        protected readonly Connector $sentinel,
+        protected readonly Connector $standalone = new PhpRedisConnector,
     ) {}
 
     /**

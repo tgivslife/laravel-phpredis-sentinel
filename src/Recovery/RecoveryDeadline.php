@@ -17,18 +17,18 @@ use ValueError;
  *
  * @internal
  */
-final readonly class RecoveryDeadline
+readonly class RecoveryDeadline
 {
     /**
      * The shortest socket timeout ever handed out, in seconds: phpredis never reads zero as a short wait.
      */
-    private const float MINIMUM_TIMEOUT_SECONDS = 0.001;
+    protected const float MINIMUM_TIMEOUT_SECONDS = 0.001;
 
     /**
      * @param  MonotonicClock  $clock  The clock every reading of what is left is taken from.
      * @param  int  $at  Nanoseconds on that clock.
      */
-    public function __construct(private MonotonicClock $clock, private int $at) {}
+    public function __construct(protected MonotonicClock $clock, protected int $at) {}
 
     /**
      * A deadline the given number of milliseconds after an instant read from the clock.
@@ -86,6 +86,6 @@ final readonly class RecoveryDeadline
 
         $clamped = $configuredSeconds > 0 ? min($configuredSeconds, $remainingSeconds) : $remainingSeconds;
 
-        return max($clamped, self::MINIMUM_TIMEOUT_SECONDS);
+        return max($clamped, static::MINIMUM_TIMEOUT_SECONDS);
     }
 }

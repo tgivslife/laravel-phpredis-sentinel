@@ -21,12 +21,12 @@ trait ManagesSubscriptions
     /**
      * The subscription that is running, for its callback to leave: see unsubscribe().
      */
-    private ?Subscription $subscription = null;
+    protected ?Subscription $subscription = null;
 
     /**
      * The subscription whose channels phpredis may still have on the client, or null for none: see receiveMessages().
      */
-    private ?Subscription $unfinished = null;
+    protected ?Subscription $unfinished = null;
 
     /**
      * {@inheritdoc}
@@ -86,7 +86,7 @@ trait ManagesSubscriptions
      *
      * @throws RedisException When Redis refuses the subscription.
      */
-    private function runSubscription(Subscription $subscription, Closure $callback): void
+    protected function runSubscription(Subscription $subscription, Closure $callback): void
     {
         $outer = $this->subscription;
 
@@ -118,7 +118,7 @@ trait ManagesSubscriptions
      *
      * @throws Throwable When the subscription fails, or its callback throws.
      */
-    private function receiveMessages(Subscription $subscription, Closure $callback): void
+    protected function receiveMessages(Subscription $subscription, Closure $callback): void
     {
         $this->unfinished?->clear();
         $this->unfinished = null;
@@ -136,7 +136,7 @@ trait ManagesSubscriptions
             try {
                 $callback($message, $channel);
             } catch (Throwable $exception) {
-                $failure = ! $subscription->ended() && self::failedOn($client, $exception) ? $exception : new UnretriedException($exception);
+                $failure = ! $subscription->ended() && static::failedOn($client, $exception) ? $exception : new UnretriedException($exception);
             }
 
             if ($failure !== null || $subscription->ended()) {
@@ -179,13 +179,13 @@ trait ManagesSubscriptions
      *
      * @throws RedisException When Redis refused the subscription.
      */
-    private function checkHowItEnded(Subscription $subscription, $client, bool $handled): void
+    protected function checkHowItEnded(Subscription $subscription, $client, bool $handled): void
     {
         if (! $handled && ($refusal = $client->getLastError()) !== null) {
             throw new RedisException($refusal);
         }
 
-        if ($handled && $client->isConnected() && ! self::answersPing($client)) {
+        if ($handled && $client->isConnected() && ! static::answersPing($client)) {
             $this->giveUpOutOfStep($client);
             $this->leaveUnfinished($subscription);
         }
@@ -203,7 +203,7 @@ trait ManagesSubscriptions
      *
      * @param  array<array-key, string>  $channels
      */
-    private function leaveSubscription(array $channels, bool $patterns): void
+    protected function leaveSubscription(array $channels, bool $patterns): void
     {
         $subscription = $this->subscription;
 
@@ -227,7 +227,7 @@ trait ManagesSubscriptions
      * Not on a client the callback's own commands have put in its place, nor over a subscription the callback has
      * started since.
      */
-    private function leaveUnfinished(Subscription $subscription): void
+    protected function leaveUnfinished(Subscription $subscription): void
     {
         if ($subscription->client === $this->client) {
             $this->unfinished ??= $subscription;
@@ -239,7 +239,7 @@ trait ManagesSubscriptions
      *
      * An idle subscriber would otherwise hit the read timeout every few seconds with a failover-class read error.
      */
-    private function withoutReadTimeout(Closure $callback): mixed
+    protected function withoutReadTimeout(Closure $callback): mixed
     {
         return $this->withReadTimeout(-1.0, $callback);
     }
