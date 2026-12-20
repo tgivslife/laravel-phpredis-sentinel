@@ -269,7 +269,7 @@ trait ManagesTransactions
      */
     private function startWatch(string $method, array $parameters): mixed
     {
-        $result = $this->dispatch($method, $parameters);
+        $result = $this->runWithRetries($method, $parameters);
 
         if ($result !== false) {
             // Not one an EXEC queued before it ends.
@@ -287,7 +287,7 @@ trait ManagesTransactions
      */
     private function endWatch(string $method, array $parameters): mixed
     {
-        $result = $this->dispatch($method, $parameters);
+        $result = $this->runWithRetries($method, $parameters);
 
         $this->watching = false;
 
@@ -302,7 +302,7 @@ trait ManagesTransactions
     private function endTransaction(string $method, array $parameters): mixed
     {
         try {
-            return $this->dispatch($method, $parameters);
+            return $this->runWithRetries($method, $parameters);
         } finally {
             $this->watching = false;
         }
@@ -324,7 +324,7 @@ trait ManagesTransactions
         $client = $this->client;
 
         try {
-            $result = $this->dispatch($method, $parameters);
+            $result = $this->runWithRetries($method, $parameters);
         } catch (Throwable $exception) {
             $this->giveUpOutOfStep($client);
 
@@ -357,7 +357,7 @@ trait ManagesTransactions
      */
     private function dropPipeline(string $method, array $parameters): mixed
     {
-        $result = $this->dispatch($method, $parameters);
+        $result = $this->runWithRetries($method, $parameters);
 
         $this->watchEndsWithPipeline = false;
 

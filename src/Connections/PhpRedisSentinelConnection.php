@@ -206,7 +206,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
             $mode === Redis::PIPELINE => $this->dropPipeline($method, $parameters),
             $name === 'watch' => $this->startWatch($method, $parameters),
             $name === 'unwatch' => $this->endWatch($method, $parameters),
-            default => $this->dispatch($method, $parameters),
+            default => $this->runWithRetries($method, $parameters),
         };
     }
 
@@ -311,7 +311,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @param  array<array-key, mixed>  $parameters
      */
-    private function dispatch(string $method, array $parameters): mixed
+    private function runWithRetries(string $method, array $parameters): mixed
     {
         $timeout = $this->blockingTimeout($method, $parameters);
 
