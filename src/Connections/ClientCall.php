@@ -7,11 +7,9 @@ namespace Tgi\LaravelPhpRedisSentinel\Connections;
 use Redis;
 
 /**
- * Calls the client with an application's own arguments, from a file without strict types, as Laravel's
- * Connection::command() is: PHP then converts them to the types phpredis declares.
+ * Calls the client with an application's own arguments, from a file without strict types, as Laravel's is.
  *
- * Laravel, Horizon and applications rely on it: an integer passes for a key or a score, and a numeric string for a TTL.
- * From a file with strict types, the same call is a TypeError.
+ * Laravel, Horizon and applications rely on PHP's conversions: an integer passes for a key, a numeric string for a TTL.
  *
  * @internal
  */

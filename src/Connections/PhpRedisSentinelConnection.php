@@ -31,22 +31,7 @@ use Throwable;
 /**
  * A phpredis connection that survives a Sentinel failover inside the failing command.
  *
- * Laravel's own recovery reconnects to the address it already has, which after a failover is the old master.
- * Here each method that talks to the client runs in the retry policy's loop, and a retry rediscovers the master first.
- * The rest (`__call`, `eval`, `flushdb`, …) already goes through command(), and wrapping it again would nest two loops.
- * A blocking pop waits out its own timeout (without one, in slices of the read timeout) instead of failing at the read timeout.
- * A failover-class error reply that phpredis leaves behind an empty reply, such as READONLY, is retried too.
- *
- * A write that may have run, its reply lost, is raised rather than sent again, unless `command_retries` allows it. What
- * does no harm twice is sent again either way, and a scan may return keys it already returned.
- * A retry's warning says whether the failed attempt may have run: see mayHaveRun().
- *
- * Nothing is retried inside a transaction, pipeline or WATCH opened by hand: the retry would run on a new client,
- * outside it. The failure is raised as phpredis raised it, and the next operation rebuilds the client.
- * transaction() and pipeline() with a callback replay the whole callback instead.
- *
- * A master that was replaced goes on taking writes for a while, which are lost, so between operations the connection
- * asks now and then whether the master has moved: see followMaster().
+ * What is retried and what is not, and why, is in docs/how-it-works.md.
  *
  * @internal
  */
@@ -57,9 +42,6 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * The commands that may be sent again though they may have run: Laravel's, the other reads, and those that only
      * concern the connection, which a retry makes anew.
-     *
-     * The reads are the commands Redis flags as read-only. A command that also has subcommands that write, such as
-     * CONFIG, is left out, as are scripts and raw commands: the connection cannot tell what they do.
      *
      * @var list<string>
      */
@@ -186,10 +168,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * {@inheritdoc}
      *
-     * The package's own, not Laravel's, whose loop rebuilds the client from the cached address and retries there, which
-     * would charge extra connects to the deadline without ever rediscovering the master.
-     *
-     * Keeps track of a WATCH, and of what ends it.
+     * Runs in the package's own loop, as Laravel's never rediscovers the master, and keeps track of a WATCH.
      *
      * @param  string  $method
      * @param  array<array-key, mixed>  $parameters
@@ -257,10 +236,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * {@inheritdoc}
      *
-     * Laravel turns the options off on the client it holds at the start and restores them on that client, but a
-     * failover inside the callback replaces it: the retried command would run packed, and the restore would go to
-     * the dropped client. Here the replacement gets them turned off too, and the restore goes to the current client.
-     * A nested call finds them off already and leaves them to the outer one.
+     * A client that replaces the current one in the callback gets the options turned off, and restored, too.
      */
     #[\Override]
     public function withoutSerializationOrCompression(callable $callback)
@@ -305,9 +281,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run a command through the retry loop: a blocking pop under its own timeout, or in slices without one.
      *
-     * A blocking pop is sent again though it may have run. A crash nearly always finds it waiting, with nothing taken,
-     * so every idle consumer would fail in one. Had it taken an element, that one is lost whether or not it is sent
-     * again, and the next pop takes another: nothing is handed out twice.
+     * A blocking pop is sent again though it may have run: that hands nothing out twice.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -340,8 +314,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Run one command on the client and dispatch its event, as Laravel's Connection::command() does.
      *
-     * The package's own, so that an error a listener raises can be told from the command's: see dispatchEvent(). The
-     * arguments are converted as Laravel's are: see ClientCall.
+     * The package's own, so that an error a listener raises can be told from the command's.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -372,8 +345,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Dispatch a command event, letting a listener's error through the retry loop, whatever its message: taken for a
-     * failover, it would run again a command the server has answered.
+     * Dispatch a command event, letting a listener's error through the retry loop, whatever its message.
      */
     protected function dispatchEvent(CommandExecuted|CommandFailed $event): void
     {
@@ -386,9 +358,6 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
 
     /**
      * Run the operation, rediscovering the master and retrying on failover-class errors.
-     *
-     * Before any of it, a pipeline handed back open and since sent is looked at, and the master followed if it has
-     * moved: see reclaimHandedOut() and followMaster().
      *
      * @template TResult
      *
@@ -434,11 +403,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Run one attempt of an operation, and raise its failure as the retry loop is to take it: see failureToRaise().
-     *
-     * Under a deadline, every attempt, the first included, runs with the read timeout cut to what is left.
-     * A blocking pop's attempts run with their wait plus headroom instead, the deadline moved later by the wait.
-     * A stale client rebuilt on the way in that spent the deadline doing so ends the operation before the command runs.
+     * Run one attempt of an operation within the deadline, and raise its failure as the retry loop is to take it.
      *
      * @template TResult
      *
@@ -481,20 +446,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      * The failure of an attempt as the retry loop is to take it: as it came, which the loop judges, or one that tells
      * the loop to retry it, to let it through, or to end.
      *
-     * An attempt that started inside a transaction, pipeline or WATCH opened by hand is not retried, nor is one that
-     * failed because phpredis lost a WATCH with the connection. The client is abandoned and the failure raised as it
-     * came. transaction()'s own MULTI gives its failures the lost-WATCH message too, so that check is left to the
-     * opening of the transaction there, and the rest of the transaction is replayed.
-     *
-     * Any other refusal inside a transaction opened by hand discards it, which ends a WATCH too, before it is raised.
-     * The caller's sequence ends there, and may have no cleanup, as RedisStore::putMany()'s had none before Laravel
-     * 13.44: left open, the transaction would queue every later command on the client for good. Redis has flagged
-     * it, so its EXEC could only abort. A caller that catches the refusal and goes on queuing runs those commands
-     * outside a transaction, and its exec() answers false. A failure that does not come from Redis or phpredis leaves
-     * it to the caller.
-     *
-     * An operation that may have run, and does harm twice, is sent again `command_retries` times, 0 by default, as by
-     * Laravel's command(), which reads the same setting. Then it is raised, for the caller to decide.
+     * Nothing opened by hand is retried, nor, beyond `command_retries`, what may have run and does harm twice.
      *
      * @param  Redis  $client  The client it failed on; untyped, as Laravel's `$client` property is.
      */
@@ -509,7 +461,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
             return new UnretriedException($failure);
         }
 
-        // Opened by hand: transaction() discards its own before the failure gets here.
+        // Opened by hand, as transaction() has discarded its own. Left open, it would queue every later command.
         if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
             static::bestEffort(fn () => $client->discard());
             $this->watching = false;
@@ -526,15 +478,8 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Whether a failed attempt may have run, for a pipeline in part: false only when it surely did not.
      *
-     * Redis runs a command once it has all of it, and phpredis can word a command it never sent as one whose reply was
-     * lost, `Connection lost`, so its count of the bytes it has sent tells them apart. A send that failed midway is a
-     * notice, which begins with phpredis's method, as raiseIfCutOff()'s message does; a reply that never came is a
-     * RedisException. phpredis logs in again before it sends the command, which counts as bytes sent too.
-     *
-     * Of a pipeline, the server runs every command it has got: those before the one that was cut off, or that came
-     * first, if the master was demoted in the middle of it and refused the rest. One it refused whole did not run: see
-     * refusedWhole(). Of a transaction it runs nothing before the EXEC, and everything then, so a refusal after it
-     * comes from a script in it, among commands that ran. An EXEC the callback sends itself is not seen.
+     * Goes by the bytes phpredis has sent, as it can word a command it never sent like one whose reply was lost. A
+     * message that begins with phpredis's method is a send that failed midway.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      * @param  array{int, int}  $bytesBefore  How many bytes it had sent and received when the attempt began.
@@ -568,9 +513,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Whether the server refused every command of a pipeline, so that none of it ran.
      *
-     * phpredis raises the refusal of each command, with the one before it as previous. If they make up all it has
-     * received, no command got another reply. One that only read, or a transaction's MULTI, does get one, and the
-     * pipeline then counts as run in part.
+     * phpredis chains the refusals. If they make up all it has received, no command got another reply.
      *
      * @param  int  $received  How many bytes the attempt has received.
      */
@@ -605,13 +548,6 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      * A write refused with NOREPLICAS as the failover it is if the master has moved; null for any other failure, or if
      * the sentinels still name the client's node, or cannot tell.
      *
-     * Under `min-replicas-to-write` a master that has been replaced refuses writes once its replicas have left, and is
-     * demoted, which would tell the connection, only about 10 s after the sentinels named the new one. The refused
-     * command did not run. The new master refuses writes too until a replica has synced, and a master that has only
-     * lost its replicas until they are back: that refusal is raised, as waiting could take any time.
-     *
-     * The client found is not kept: the retry rediscovers, as after any failover.
-     *
      * @param  Redis  $client  The client that was refused; untyped, as Laravel's `$client` property is.
      */
     protected function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline): ?MasterMovedException
@@ -631,10 +567,6 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Get an attempt under way: rebuild a stale client, and give up when the deadline is spent before the command
      * runs; returns a blocking pop's read timeout, or null.
-     *
-     * Giving up here is not retryable, so the loop lets it through. A pop whose whole wait no longer fits counts as
-     * spent too: even an empty wait would end in an error. A rebuild that found no sentinel answering is the cause,
-     * and names the hosts.
      *
      * @throws SentinelFailoverException When the deadline is spent, or a blocking pop's wait no longer fits in it.
      */
@@ -656,11 +588,8 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Run one scan page, restarting from the start cursor on any attempt that may reach another server.
-     *
-     * A cursor is a position in one server's hash table, and each Redis process seeds its hash at random, so after a
-     * retry, or a stale client rebuilt on the way in, the scan starts over and the caller's loop carries on from the
-     * new cursor. Keys already returned may come back. 0 is left as it is: it ends a scan without asking Redis.
+     * Run one scan page, restarting from the start cursor on any attempt that may reach another server, where the
+     * cursor means nothing. Keys already returned may come back.
      *
      * @template TResult
      *
@@ -693,14 +622,9 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Rebuild a client that an exhausted budget left for dead before the attempt uses it; the loop owns the rest.
+     * Rebuild a client that an exhausted budget left for dead, before the attempt uses it.
      *
-     * A rebuild is a connect, and mostly fails like one: a failover-class failure is the attempt's failure, retried
-     * with its own message in the warning and nothing sent to the dead client, and any other is let through (a
-     * WRONGPASS names a configuration error). The exception is no sentinel answering, which says nothing about the
-     * data node: the old client gets the attempt, as it would between retries, and is unflagged first, so a working
-     * one is not rebuilt again before every later operation. If it fails, the loop carries on, and a budget it runs out
-     * flags it again. Returns that no-sentinel exception, the cause should the rebuild have spent the deadline.
+     * When no sentinel answers, the old client gets the attempt, and that exception is returned.
      */
     protected function refreshStaleClient(?RecoveryDeadline $deadline): ?SentinelDiscoveryException
     {
@@ -724,8 +648,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     }
 
     /**
-     * Replace the client with one for the freshly discovered master, its waits clamped to the deadline; returns why
-     * the rediscovery failed, or null. The retry loop reports it in the next attempt's warning.
+     * Replace the client with one for the freshly discovered master; returns why the rediscovery failed, or null.
      *
      * A failed rediscovery keeps the old client, which may still serve reads.
      */
@@ -743,11 +666,9 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Move to the new master if the master has moved, which the old one does not tell its clients for a while.
      *
-     * Not inside a transaction, pipeline or WATCH opened by hand, nor in a subscription's callback, all of which belong
-     * to the client. Nor with the retries disabled, which is to see Redis as it is, or on a client to be rebuilt
-     * anyway.
+     * Not while something is open on the client, nor with the retries disabled.
      *
-     * @throws RedisException When the old client had a WATCH the connection did not see: see leave().
+     * @throws RedisException When the old client had a WATCH the connection did not see.
      */
     protected function followMaster(): void
     {
@@ -777,8 +698,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Leave a client for one of the new master, raising phpredis's own error if a WATCH was lost with it.
      *
-     * phpredis knows of a WATCH sent on the client itself, which the connection does not see, but tells only once it
-     * finds the socket closed. So the server is asked to close it, and given a moment to.
+     * phpredis tells only once it finds the socket closed, so the server is asked to close it, and given a moment to.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      *
@@ -801,11 +721,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Use a freshly built client from now on.
      *
-     * The old client is not closed here: its socket may be a persistent one another connection shares, and dropping
-     * it is enough. One that may hold unread replies is closed first, whatever its socket: see giveUpOutOfStep().
-     *
-     * The new client has no WATCH. Every path here has cleared the flag already, since a watching client is given up
-     * on rather than retried; clearing it again keeps that true of any path added later.
+     * The old one is not closed: its socket may be a persistent one that another connection shares.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */

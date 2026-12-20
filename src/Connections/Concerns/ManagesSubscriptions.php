@@ -104,17 +104,8 @@ trait ManagesSubscriptions
     /**
      * Subscribe the client, and run the callback for each message until the subscription ends.
      *
-     * phpredis reads on after the callback throws, runs it no more, and does not let the exception out. So the
-     * exception is kept and the client closed, which ends the subscription at once, with an error of phpredis's own.
-     * An UNSUBSCRIBE would take a message already on its way for its reply, and leave the rest to later commands.
-     *
-     * A callback that leaves every channel with unsubscribe() ends the subscription as an exception does, with nothing
-     * to raise. The client is closed once more after it, as a command of its own has reconnected it, and phpredis
-     * would read on there for good. Nothing is retried from then on, as there is no channel to subscribe to again.
-     *
-     * phpredis keeps the channels of a subscription that failed, and while it has any, subscribing only adds to them
-     * and returns at once, as if it had ended. So a client that is still in use, no sentinel having answered say, is
-     * first unsubscribed from them.
+     * phpredis would read on after a callback that throws, or that has left every channel, so the client is closed,
+     * which ends the subscription at once.
      *
      * @throws Throwable When the subscription fails, or its callback throws.
      */
@@ -167,12 +158,8 @@ trait ManagesSubscriptions
     /**
      * Find out whether Redis refused a subscription that phpredis says has ended, or it left replies unread.
      *
-     * A subscription Redis refuses, for want of a permission say, phpredis answers with false, which Laravel drops.
-     * Only the callback can end one, so if it never ran, the last error reply is the refusal, and is raised. Without
-     * one, nothing was sent, or the subscription was queued in a transaction opened by hand, as a PING would be.
-     *
-     * A callback that unsubscribes phpredis itself, on client(), while more messages are on their way, ends the
-     * subscription with replies unread, and maybe with a channel left. A PING finds them, and the client is closed.
+     * Only the callback can end one, so if it never ran, the last error reply is the refusal. Replies are left when it
+     * has unsubscribed on client() itself.
      *
      * @param  Redis  $client  The client it ran on; untyped, as Laravel's `$client` property is.
      * @param  bool  $handled  Whether the callback has run.
@@ -194,12 +181,8 @@ trait ManagesSubscriptions
     /**
      * Leave channels or patterns of the running subscription, and end it once none is left.
      *
-     * phpredis takes whatever comes next for the reply to UNSUBSCRIBE, so with messages on their way it may go on
-     * waiting for a channel the server has ended, or leave replies for the next command. So the server is sent nothing:
-     * the messages of a channel that was left are dropped, and after the last one the client is closed. A command of
-     * the callback's own then runs on a new socket, or on a new client if the connection names them.
-     *
-     * With no subscription running, or only one started on client(), phpredis is left to it.
+     * The server is sent nothing, as phpredis would take a message on its way for the reply to UNSUBSCRIBE. With no
+     * subscription running, phpredis is left to it.
      *
      * @param  array<array-key, string>  $channels
      */

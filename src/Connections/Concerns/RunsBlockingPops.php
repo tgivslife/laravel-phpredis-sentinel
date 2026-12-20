@@ -69,9 +69,7 @@ trait RunsBlockingPops
     /**
      * Run a blocking pop that has no timeout as finite waits, one slice each, until a slice is not empty.
      *
-     * Lifting the read timeout instead would leave a hung master unnoticed. Each slice is a pop of its own, so it
-     * recovers under a deadline of its own, a failover-class error reply included (pop() raises it). Any other error
-     * reply is `false` too, so an empty reply loops only without one.
+     * Each slice is a pop of its own, under a deadline of its own. An empty reply with an error behind it ends the pop.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -96,13 +94,7 @@ trait RunsBlockingPops
     /**
      * Run one blocking pop, raising a failover-class error reply an empty reply can hide.
      *
-     * phpredis throws some error replies (READONLY, UNBLOCKED) for brpoplpush and blmove, but returns the rest as
-     * `false`, and for the other six pops returns them all as an empty reply, the text only in getLastError(). Among
-     * them: READONLY from a node that is no longer master, such as one reached through a stale cached address, and
-     * `UNBLOCKED … instance state changed` from a master demoted by a plain REPLICAOF. Those the retry policy
-     * classifies as failover-class are raised, so they are retried, as is a NOREPLICAS if the master has moved; any
-     * other, such as WRONGTYPE, stays an empty reply, as in Laravel. The text outlives later commands, so it is
-     * cleared first.
+     * Any other error reply, such as WRONGTYPE, stays an empty reply, as in Laravel.
      *
      * @param  array<array-key, mixed>  $parameters
      *

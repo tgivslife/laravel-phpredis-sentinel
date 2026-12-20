@@ -20,9 +20,6 @@ trait ManagesTransactions
 {
     /**
      * Whether the client's socket carries a WATCH sent through the connection. phpredis's mode does not show it.
-     *
-     * A transaction queued on phpredis directly, in a pipeline() callback say, is not seen: the WATCH it ends still
-     * counts, holding back the retries of later commands until the connection sees one end.
      */
     protected bool $watching = false;
 
@@ -41,12 +38,7 @@ trait ManagesTransactions
     /**
      * {@inheritdoc}
      *
-     * The package's own, not Laravel's, which retries opening and rebuilds the client from the cached address after
-     * a failed EXEC: its recovery hooks are never reached. A retry re-runs the whole pipeline, unless it may have run
-     * in part: what the callback queues goes to phpredis directly, so one that only reads counts as a write.
-     *
-     * Without a callback, the client is handed back in pipeline mode; one sent on phpredis directly is checked at the
-     * connection's next operation: see reclaimHandedOut().
+     * A retry re-runs the whole callback. It counts as a write, even if it only reads: what it queues is not seen.
      *
      * @param  (callable(Redis): mixed)|null  $callback
      * @return Redis|array<array-key, mixed>|false
@@ -62,8 +54,7 @@ trait ManagesTransactions
     /**
      * {@inheritdoc}
      *
-     * The package's own, not Laravel's, as pipeline() is. With a callback, the transaction ends in EXEC or DISCARD,
-     * and so does any WATCH before it.
+     * A retry re-runs the whole callback, whose EXEC or DISCARD ends any WATCH before it.
      *
      * @param  (callable(Redis): mixed)|null  $callback
      * @return Redis|array<array-key, mixed>|false
@@ -83,12 +74,9 @@ trait ManagesTransactions
     }
 
     /**
-     * GET each key in one pipeline, sent as pipeline() sends it, and answer the replies in the keys' order. It only
-     * reads, so it is sent again though it may have run.
+     * GET each key in one pipeline, and answer the replies in the keys' order.
      *
-     * Replaces Laravel's, which RedisStore's manyViaPipeline() calls for a tagged cache's many(), and which recovers
-     * through Laravel's own retry and rebuild instead of the package's loop. `$rest` takes any parameter a later
-     * release adds, so that release still loads the package; a test pins Laravel's parameters, so the change is seen.
+     * It only reads, so it is sent again though it may have run. `$rest` takes what a later Laravel may add.
      *
      * @param  array<array-key, string>  $keys
      * @param  mixed  ...$rest  Ignored.
@@ -106,12 +94,10 @@ trait ManagesTransactions
     }
 
     /**
-     * Run the callback in one pipeline, sent as pipeline() sends it, inside MULTI and EXEC when atomic, and answer the
-     * replies; atomic, the EXEC reply alone, which holds the results of the commands in the transaction.
+     * Run the callback in one pipeline, inside MULTI and EXEC when atomic, and answer the replies; atomic, those of the
+     * commands in the transaction alone.
      *
-     * Replaces Laravel's, which RedisStore's putMany(), foreverMany() and forgetManyKeys() use, for the same reasons
-     * as getManyViaPipeline(). As under Laravel's, the callback may run more than once: a retry sends the whole
-     * pipeline again, and its commands can safely run twice, so that it may have run does not hold a retry back.
+     * Its commands can safely run twice, so it is sent again though it may have run.
      *
      * @param  bool  $atomic  Whether to wrap the commands in MULTI and EXEC.
      * @param  mixed  ...$rest  Ignored.
@@ -157,9 +143,7 @@ trait ManagesTransactions
     /**
      * Open transaction()'s MULTI, which phpredis sends at once, or only queues inside a pipeline.
      *
-     * A MULTI that fails to open because a WATCH was lost with the connection is let through: retrying it would open
-     * the transaction on a client that watches nothing. This catches a WATCH sent on the client itself, which the
-     * connection does not see.
+     * One that fails because a WATCH was lost is not retried, as the new client would watch nothing.
      *
      * @return Redis
      */
@@ -181,18 +165,8 @@ trait ManagesTransactions
     /**
      * Run the callback on a pipeline or transaction just opened, then send it; without a callback, hand it back open.
      *
-     * A failure is raised for the retry loop to judge, except the callback's own: see runCallback(). One that leaves
-     * the pipeline or transaction open, a callback that throws or an error reply inside a MULTI, first discards what
-     * pipeline() or multi() opened, best-effort, so it is not left open: on the client they were called on, not
-     * whichever one the connection holds by then, since a callback that carries on after a failed call gets a rebuilt
-     * client. For a transaction nested in a pipeline that is the whole outer pipeline, which phpredis drops with it, as
-     * under Laravel's transaction(). A socket failure has ended it already, and is not discarded: after a read error
-     * phpredis would reconnect to the client's address, after a failover the old master, and send its AUTH and SELECT
-     * there.
-     *
-     * A pipeline whose EXEC fails, or answers false, may leave replies unread: see giveUpOutOfStep(). Only one that
-     * is still a pipeline when its EXEC runs: the callback may have sent it, through a nested pipeline(), or dropped
-     * it, through a nested transaction() that failed, and EXEC then answers false without reaching the server.
+     * A failure that leaves it open discards it, on the client it was opened on: the connection may have another by
+     * then. A pipeline whose EXEC fails, or answers false, may leave replies unread.
      *
      * @param  Redis  $opened  What pipeline() or multi() handed back, in phpredis the client itself; untyped, as the
      *                         client is.
@@ -220,6 +194,7 @@ trait ManagesTransactions
                 $this->sentBeforeExec = static::transferredBytes($opened)[0];
             }
 
+            // Not if the callback has sent or dropped it, through a nested pipeline() or transaction().
             $sends = $pipelined && $opened->getMode() === Redis::PIPELINE;
             $start = microtime(true);
             $result = $opened->exec();
@@ -312,11 +287,6 @@ trait ManagesTransactions
      * Run an EXEC in a pipeline opened by hand: the pipeline's own, which sends it, or that of a transaction inside it,
      * which is only queued, and ends a WATCH once the pipeline is sent.
      *
-     * One that sends it and fails, or answers false, may leave replies unread: see giveUpOutOfStep(). Raised, it leaves
-     * the socket closed or lost, which ends a WATCH too, as openedByHand() finds. Laravel's command events are
-     * dispatched before that, so a listener that runs a command on this connection would read those replies, unless the
-     * pipeline came from pipeline(), whose client every operation checks first: see reclaimHandedOut().
-     *
      * @param  array<array-key, mixed>  $parameters
      */
     protected function sendPipeline(string $method, array $parameters): mixed
@@ -368,8 +338,7 @@ trait ManagesTransactions
      * Whether the client has a transaction, pipeline or WATCH opened by hand: a retry would run on a new client,
      * outside it.
      *
-     * A WATCH ends with its socket, and the flag is cleared here: phpredis reconnects on the next command, to a socket
-     * that watches nothing. A socket that died unnoticed still reports connected, and its WATCH counts as lost.
+     * A WATCH ends with its socket, so the flag is cleared here.
      */
     protected function openedByHand(): bool
     {
@@ -383,9 +352,7 @@ trait ManagesTransactions
     /**
      * Give up on a client whose transaction, pipeline or WATCH a failure has broken; the next operation rebuilds it.
      *
-     * What is still open on it is ended as far as the socket allows: a transaction is discarded, which ends a WATCH
-     * too; a pipeline is dropped, and a WATCH it leaves on the server is ended, since a persistent socket would carry
-     * it into the next connection. Each is best-effort: the socket may be gone.
+     * What is still open on it is ended if possible: a persistent socket would carry a WATCH into the next connection.
      */
     protected function abandonClient(): void
     {
@@ -412,8 +379,7 @@ trait ManagesTransactions
     /**
      * Discard the transaction or pipeline open on a client, and close the client if that does not get through.
      *
-     * A send cut off midway leaves a transaction open in phpredis, on a socket that is gone. Its destructor would send
-     * a DISCARD there when the client is dropped, and fail in whatever the application runs by then.
+     * Left open, phpredis's destructor would send a DISCARD later, and fail in whatever the application runs by then.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */

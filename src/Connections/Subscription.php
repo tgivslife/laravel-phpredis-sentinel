@@ -10,8 +10,7 @@ use Redis;
 /**
  * The channels, or patterns, of one subscribe() or psubscribe() call, and those its callback has left since.
  *
- * Leaving sends nothing, as phpredis may take a message for the reply: the server goes on sending the messages of a
- * channel that was left, and they are dropped here.
+ * Leaving one sends nothing: the server goes on sending its messages, and they are dropped here.
  *
  * @internal
  */
