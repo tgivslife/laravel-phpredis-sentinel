@@ -185,50 +185,38 @@ final class SentinelRetryPolicy
                 if (! $this->isRetryable($exception)) {
                     throw $exception;
                 }
+            }
 
-                // Only the time the attempt actually took, up to its expected wait, is kept off the recovery.
-                $deadline = $deadline?->extendedBy(max(0, min($expectedWaitMs, $this->elapsedMs($attemptStartedAt))));
+            // Only the time the attempt actually took, up to its expected wait, is kept off the recovery.
+            $deadline = $deadline?->extendedBy(max(0, min($expectedWaitMs, $this->elapsedMs($attemptStartedAt))));
 
-                if ($this->attemptDidWork($attemptStartedAt)) {
-                    $attempts = 0;
-                    $startedAt = $this->clock->now();
-                    $rediscoveryFailure = null;
-                }
+            if ($this->attemptDidWork($attemptStartedAt)) {
+                $attempts = 0;
+                $startedAt = $this->clock->now();
+                $rediscoveryFailure = null;
+            }
 
-                $elapsedMs = $this->elapsedMs($startedAt);
+            if ($this->mustGiveUp($exception, $attempts, $deadline)) {
+                throw $this->exhausted($context, $attempts, $startedAt, $exception, $rediscoveryFailure);
+            }
 
-                if ($exception instanceof MayHaveRunException
-                    || RetrySuppression::active() || $attempts >= $this->attempts || $this->deadlineWouldPass($deadline)) {
-                    throw $this->exhausted($context, $attempts, $elapsedMs, $exception, $rediscoveryFailure);
-                }
+            $attempts++;
 
-                $attempts++;
+            $this->logger->warning(sprintf(
+                'Redis sentinel %s: retryable failure (attempt %d/%d, %dms elapsed)%s, rediscovering master: %s%s',
+                $context,
+                $attempts,
+                $this->attempts,
+                $this->elapsedMs($startedAt),
+                $outcome === null ? '' : ", {$outcome()}",
+                $exception->getMessage(),
+                self::rediscoveryClause($rediscoveryFailure),
+            ));
 
-                $this->logger->warning(sprintf(
-                    'Redis sentinel %s: retryable failure (attempt %d/%d, %dms elapsed)%s, rediscovering master: %s%s',
-                    $context,
-                    $attempts,
-                    $this->attempts,
-                    $elapsedMs,
-                    $outcome === null ? '' : ", {$outcome()}",
-                    $exception->getMessage(),
-                    self::rediscoveryClause($rediscoveryFailure),
-                ));
+            $rediscoveryFailure = $this->rediscover($onRetry, $deadline, $rediscoveryFailure);
 
-                if ($this->delayMs > 0) {
-                    $this->clock->sleep($this->delayMs);
-                }
-
-                // A sleep only promises a minimum: one that ran past the deadline starts no rediscovery.
-                if ($deadline?->spent()) {
-                    throw $this->exhausted($context, $attempts, $this->elapsedMs($startedAt), $exception, $rediscoveryFailure);
-                }
-
-                $rediscoveryFailure = $onRetry($deadline);
-
-                if ($deadline?->spent()) {
-                    throw $this->exhausted($context, $attempts, $this->elapsedMs($startedAt), $exception, $rediscoveryFailure);
-                }
+            if ($deadline?->spent()) {
+                throw $this->exhausted($context, $attempts, $startedAt, $exception, $rediscoveryFailure);
             }
         }
     }
@@ -269,14 +257,43 @@ final class SentinelRetryPolicy
             : null;
     }
 
-    private function exhausted(string $context, int $attempts, int $elapsedMs, Throwable $exception, ?string $rediscoveryFailure): SentinelFailoverException
+    /**
+     * Whether a failover-class failure is raised rather than retried: the operation must not be sent again, retries
+     * are suppressed, or the budget is spent.
+     */
+    private function mustGiveUp(Throwable $exception, int $attempts, ?RecoveryDeadline $deadline): bool
+    {
+        return $exception instanceof MayHaveRunException
+            || RetrySuppression::active()
+            || $attempts >= $this->attempts
+            || $this->deadlineWouldPass($deadline);
+    }
+
+    /**
+     * Wait out the delay, then rediscover the master; returns why that failed, or null.
+     *
+     * A sleep only promises a minimum: one that ran past the deadline starts no rediscovery, and the last failure
+     * stands.
+     *
+     * @param  callable(?RecoveryDeadline): ?string  $onRetry
+     */
+    private function rediscover(callable $onRetry, ?RecoveryDeadline $deadline, ?string $lastFailure): ?string
+    {
+        if ($this->delayMs > 0) {
+            $this->clock->sleep($this->delayMs);
+        }
+
+        return $deadline?->spent() ? $lastFailure : $onRetry($deadline);
+    }
+
+    private function exhausted(string $context, int $attempts, int $startedAt, Throwable $exception, ?string $rediscoveryFailure): SentinelFailoverException
     {
         return new SentinelFailoverException(sprintf(
             'Redis sentinel %s gave up after %d %s and %dms: %s%s',
             $context,
             $attempts,
             $attempts === 1 ? 'retry' : 'retries',
-            $elapsedMs,
+            $this->elapsedMs($startedAt),
             $exception->getMessage(),
             self::rediscoveryClause($rediscoveryFailure),
         ), 0, $exception);
