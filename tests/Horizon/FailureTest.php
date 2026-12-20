@@ -274,14 +274,14 @@ final class FailureTest extends HorizonTestCase
                 $other->connect(%s, %d, 1, null, 0, 0.1);
 
                 try {
-                    $other->eval('local start = os.clock() while os.clock() - start < %F do end');
+                    $other->eval(%s);
                 } catch (RedisException) {
                     return app('queue')->push(new App\Jobs\RecordRun(%s));
                 }
                 PHP,
             var_export(Servers::HOST, true),
             Servers::MASTER,
-            self::BUSY_SECONDS,
+            var_export(Servers::BUSY.'busy('.self::BUSY_SECONDS.')', true),
             var_export($name, true),
         ));
         $this->assertIsString($id);

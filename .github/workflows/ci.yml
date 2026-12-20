@@ -185,22 +185,25 @@ jobs:
         run: vendor/bin/phpunit
 
   integration:
-    name: Integration - ${{ matrix.tests }}
+    name: Integration - Redis ${{ matrix.redis }} - ${{ matrix.tests }}
     runs-on: ubuntu-latest
     # A test stuck in a wait without a limit (a subscription, a paused server) fails here instead of after 6 hours.
     timeout-minutes: 20
 
-    # Two runners, each with servers of its own. The failover group, the classes built around SENTINEL FAILOVER but for
-    # RepeatedFailoversTest, takes about half the suite's time, each test ending in a reset. Between them the two
-    # filters run every test.
+    # Two runners for each Redis version, each with servers of its own. The failover group, the classes built around
+    # SENTINEL FAILOVER but for RepeatedFailoversTest, takes about half the suite's time, each test ending in a reset.
+    # Between them the two run every test.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - tests: failover
-            filter: --group=failover
-          - tests: the rest
-            filter: --exclude-group=failover
+        # The versions the README names, `8` being the newest 8.x: all of them weekly and when started by hand, two on
+        # a push. The Horizon job has the same list.
+        redis: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["7.2", "7.4", "8.2", "8"]' || '["7.4", "8"]') }}
+        tests: [failover, the rest]
+
+    # Read by docker/compose.yaml. Every test checks that the servers run this version.
+    env:
+      REDIS_VERSION: ${{ matrix.redis }}
 
     steps:
       - name: Checkout code
@@ -215,26 +218,26 @@ jobs:
         run: docker compose --file docker/compose.yaml run --rm --build php composer update --prefer-dist --no-interaction --no-progress
 
       - name: Integration suite
-        run: composer test:integration -- ${{ matrix.filter }}
+        run: composer test:integration -- ${{ matrix.tests == 'failover' && '--group=failover' || '--exclude-group=failover' }}
 
       - name: Server logs
         if: failure()
         run: docker compose --file docker/compose.yaml logs
 
   horizon:
-    name: Horizon - ${{ matrix.versions }} versions
+    name: Horizon - Redis ${{ matrix.redis }} - ${{ matrix.versions }} versions
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    # The versions are those of the application in docker/horizon, which the suite installs: its Laravel and Horizon.
+    # `versions` are those of the application in docker/horizon, which the suite installs: its Laravel and Horizon.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - versions: lowest
-            prefer_lowest: 1
-          - versions: newest
-            prefer_lowest: 0
+        redis: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["7.2", "7.4", "8.2", "8"]' || '["7.4", "8"]') }}
+        versions: [lowest, newest]
+
+    env:
+      REDIS_VERSION: ${{ matrix.redis }}
 
     steps:
       - name: Checkout code
@@ -251,7 +254,7 @@ jobs:
       - name: Horizon suite
         run: composer test:horizon
         env:
-          COMPOSER_PREFER_LOWEST: ${{ matrix.prefer_lowest }}
+          COMPOSER_PREFER_LOWEST: ${{ matrix.versions == 'lowest' && 1 || 0 }}
 
       - name: Server logs
         if: failure()

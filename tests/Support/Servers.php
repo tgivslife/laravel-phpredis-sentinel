@@ -14,7 +14,8 @@ use Throwable;
  * The servers of docker/compose.yaml, as the integration tests reach them: from the servers' network namespace.
  *
  * Canonical state: 6390 master, 6391 and 6392 its replicas with their links up, three sentinels that name 6390 and
- * see both replicas and each other, and no data. differences() checks the topology; flush() empties the data.
+ * see both replicas and each other, all of the version in REDIS_VERSION, and no data. differences() checks the
+ * versions and the topology; flush() empties the data.
  *
  * Nothing checks the rest: CONFIG SET on a node, ACL users, loaded scripts (FLUSHALL keeps them) and SENTINEL SET all
  * outlive a test. A test that changes any of them puts back what it changed, or calls reset(), when it ends.
@@ -32,6 +33,25 @@ final class Servers
 
     /** @var list<int> */
     public const array SENTINELS = [26390, 26391, 26392];
+
+    /**
+     * Defines busy(seconds) for a Lua script: while it runs, the server answers nobody.
+     *
+     * By the CPU time in INFO, as TIME stands still while a script runs, and Redis 7.2 has no os.clock().
+     */
+    public const string BUSY = <<<'LUA'
+        local function busy(seconds)
+            local function used()
+                local cpu = redis.call('info', 'cpu')
+
+                return cpu:match('used_cpu_sys:([%d.]+)') + cpu:match('used_cpu_user:([%d.]+)')
+            end
+
+            local start = used()
+            while used() - start < seconds do end
+        end
+
+        LUA;
 
     /**
      * Every service but `network`: recreating it would leave a running test container in a dead namespace.
@@ -75,13 +95,38 @@ final class Servers
     }
 
     /**
-     * How the servers' topology differs from the canonical one; empty when it does not. Data is not checked.
+     * The Redis version that the server on the given port runs, a data node or a sentinel.
+     */
+    public static function version(int $port): string
+    {
+        $server = self::node($port)->info('server');
+
+        return is_array($server) ? (string) $server['redis_version'] : 'unknown';
+    }
+
+    /**
+     * How the servers' versions and topology differ from the canonical ones; empty when they do not. Data is not
+     * checked.
      *
      * @return list<string>
      */
     public static function differences(): array
     {
         $differences = [];
+        $expected = (string) getenv('REDIS_VERSION');
+
+        foreach ([...self::SENTINELS, self::MASTER, ...self::REPLICAS] as $port) {
+            try {
+                $version = self::version($port);
+            } catch (Throwable) {
+                continue;
+            }
+
+            // `7.4` stands for any 7.4.x, and `8` for any 8.x.
+            if (! str_starts_with("{$version}.", "{$expected}.")) {
+                $differences[] = "server {$port}: Redis {$version} instead of {$expected}";
+            }
+        }
 
         foreach (self::SENTINELS as $port) {
             try {

@@ -21,7 +21,7 @@ Laravel's `phpredis` client connects to one address. After a failover, that addr
 - PHP 8.3, 8.4 or 8.5
 - Laravel 13.46 or later
 - The `redis` extension (phpredis) 6.3 or later
-- Redis with Sentinel; the package is tested with Redis 7.4
+- Redis with Sentinel; the package is tested with Redis 7.2, 7.4, 8.2 and the newest 8.x
 
 Use PHP 8.3, 8.4.27 or later, or 8.5.12 or later for queue workers. Other 8.4 and 8.5 releases can [lose a signal](docs/failovers.md#workers-that-miss-a-signal).
 
@@ -312,6 +312,8 @@ composer test:integration
 composer test:horizon
 composer servers:stop
 ```
+
+The servers run Redis 7.4. Set the environment variable `REDIS_VERSION` for all of these commands to use another version: `7.2`, `8.2`, or `8` for the newest 8.x.
 
 Laravel Horizon requires `ext-pcntl` and `ext-posix`. `composer.json` declares both as platform overrides, for this package's development install only, so that `composer install` works on Windows too.
 

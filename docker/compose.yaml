@@ -8,11 +8,14 @@
 # Every server joins the network namespace of the `network` service, which does nothing else: the 127.0.0.1 addresses
 # the sentinels announce are then valid inside the namespace and, through the ports it publishes, on the host. Any
 # server can be stopped or killed without taking the others' network with it.
+#
+# REDIS_VERSION picks the Redis version, 7.4 unless it is set: `8.2`, or `8` for the newest 8.x. The tests recreate
+# servers that run another version than the one they are started with.
 
 name: laravel-phpredis-sentinel
 
 x-server: &server
-  image: redis:7.4-alpine
+  image: redis:${REDIS_VERSION:-7.4}-alpine
   network_mode: service:network
   # Nothing survives a restart: a replica's full sync writes an RDB to /data, which redis-server would load.
   tmpfs: /data
@@ -110,7 +113,7 @@ x-tls-sentinel: &tls-sentinel
 
 services:
   network:
-    image: redis:7.4-alpine
+    image: redis:${REDIS_VERSION:-7.4}-alpine
     command: [ 'sleep', 'infinity' ]
     init: true
     ports:
@@ -240,6 +243,8 @@ services:
     working_dir: /package
     environment:
       INTEGRATION_CONTAINER: 1
+      # The tests check the servers' version against it, and reset them with the same one.
+      REDIS_VERSION: ${REDIS_VERSION:-7.4}
       # Composer's own variable: with 1, the Horizon tests install their application with the lowest versions it allows.
       COMPOSER_PREFER_LOWEST: ${COMPOSER_PREFER_LOWEST:-0}
     volumes:

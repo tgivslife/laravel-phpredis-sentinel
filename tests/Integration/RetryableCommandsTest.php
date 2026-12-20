@@ -33,6 +33,15 @@ final class RetryableCommandsTest extends IntegrationTestCase
      */
     private const array OVER_A_READ = ['getwithmeta', 'hgetwithmeta'];
 
+    /**
+     * The commands that older servers among those tested don't have, by the Redis version they came with.
+     */
+    private const array CAME_WITH = [
+        '7.4' => ['hexpiretime', 'hpexpiretime', 'hpttl', 'httl'],
+        '8.0' => ['vcard', 'vdim', 'vemb', 'vgetattr', 'vinfo', 'vismember', 'vlinks', 'vrandmember', 'vsim'],
+        '8.4' => ['vrange'],
+    ];
+
     public function test_they_are_phpredis_methods_and_the_server_flags_them_as_reads(): void
     {
         $flags = $this->commandFlags();
@@ -43,8 +52,13 @@ final class RetryableCommandsTest extends IntegrationTestCase
         $this->assertSame(array_unique($retryable), $retryable);
 
         $others = array_filter($retryable, static fn (string $command): bool => ! in_array('readonly', $flags[$command] ?? [], true));
-        // The commands of vector sets came with Redis 8, and the servers here are older.
-        $others = array_filter($others, static fn (string $command): bool => isset($flags[$command]) || ! str_starts_with($command, 'v'));
+
+        // A server can't say what a command does that came after it.
+        foreach (self::CAME_WITH as $version => $commands) {
+            if (version_compare(Servers::version(Servers::MASTER), $version, '<')) {
+                $others = array_diff($others, $commands);
+            }
+        }
 
         $this->assertEqualsCanonicalizing([...self::LARAVELS_WRITES, ...self::NEITHER, ...self::OVER_A_READ], array_values($others));
     }

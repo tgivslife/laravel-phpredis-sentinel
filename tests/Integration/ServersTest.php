@@ -46,6 +46,25 @@ final class ServersTest extends IntegrationTestCase
     }
 
     /**
+     * Otherwise a run for one version could pass on the servers of another.
+     */
+    public function test_servers_of_another_redis_version_do_not_count_as_canonical(): void
+    {
+        $version = (string) getenv('REDIS_VERSION');
+
+        putenv('REDIS_VERSION=0.1');
+
+        try {
+            $differences = Servers::differences();
+        } finally {
+            putenv("REDIS_VERSION={$version}");
+        }
+
+        $this->assertCount(6, $differences, implode("\n", $differences));
+        $this->assertStringContainsString('instead of 0.1', $differences[0]);
+    }
+
+    /**
      * The port the sentinel currently names as the master's.
      */
     private function namedMaster(RedisSentinel $sentinel): int

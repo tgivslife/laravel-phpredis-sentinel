@@ -25,12 +25,10 @@ final class RetryOutcomeTest extends IntegrationTestCase
 {
     /**
      * Counts itself, and the first time keeps the master busy for longer than the read timeout, so its reply is lost.
-     * By os.clock(), as Redis's TIME stands still while a script runs.
      */
-    private const string SLOW_THE_FIRST_TIME = <<<'LUA'
+    private const string SLOW_THE_FIRST_TIME = Servers::BUSY.<<<'LUA'
         if redis.call('incr', KEYS[1]) == 1 then
-            local start = os.clock()
-            while os.clock() - start < 0.8 do end
+            busy(0.8)
         end
         return 'done'
         LUA;
@@ -212,7 +210,7 @@ final class RetryOutcomeTest extends IntegrationTestCase
         $other->setOption(Redis::OPT_READ_TIMEOUT, 0.1);
 
         try {
-            $other->eval('local start = os.clock() while os.clock() - start < tonumber(ARGV[1]) do end', [(string) $seconds], 0);
+            $other->eval(Servers::BUSY.'busy(tonumber(ARGV[1]))', [(string) $seconds], 0);
         } catch (RedisException) {
             return;
         }

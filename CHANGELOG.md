@@ -14,4 +14,4 @@ The first version, for PHP 8.3 to 8.5, Laravel 13.46 and later, and phpredis 6.3
 - Misspelled and misplaced settings are refused.
 - `PhpRedisSentinel::withoutRetries()` turns the retries off for health checks.
 - `SentinelClientFactory` builds clients for the sentinels from a connection's settings.
-- Tested with Laravel Horizon 5.48 and later.
+- Tested with Laravel Horizon 5.48 and later, and with Redis 7.2, 7.4, 8.2 and the newest 8.x.
