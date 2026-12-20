@@ -186,6 +186,15 @@ final class MasterResolver
     }
 
     /**
+     * Flush the masters and the checks kept for the process.
+     */
+    public static function flushState(): void
+    {
+        self::$masters = [];
+        self::$checks = [];
+    }
+
+    /**
      * What an attempt fails with when no node the sentinels name can be used: the node's own failure when they name
      * one, otherwise an exception that names each node with its failure.
      *

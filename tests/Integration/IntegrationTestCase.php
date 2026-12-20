@@ -8,7 +8,6 @@ use Closure;
 use Illuminate\Redis\RedisManager;
 use Psr\Log\LoggerInterface;
 use Redis;
-use ReflectionProperty;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
@@ -61,8 +60,7 @@ abstract class IntegrationTestCase extends TestCase
 
         // The resolver caches each service's master for the process, and what its last check of it found. After a test
         // that failed over, the reset makes the cached node a replica again, and a cache hit runs no role check.
-        (new ReflectionProperty(MasterResolver::class, 'masters'))->setValue(null, []);
-        (new ReflectionProperty(MasterResolver::class, 'checks'))->setValue(null, []);
+        MasterResolver::flushState();
 
         $this->logger = new RecordingLogger;
         $this->application()->instance(LoggerInterface::class, $this->logger);

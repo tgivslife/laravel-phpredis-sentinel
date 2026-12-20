@@ -1228,6 +1228,26 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $this->assertSame([0.1, 0.02], $this->sentinelTimeouts, 'two sentinels, within its own 0.1 s');
     }
 
+    public function test_flushing_the_state_forgets_the_masters_and_the_checks_of_the_process(): void
+    {
+        $connector = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6379']]);
+        $config = $this->config('s1:26379');
+
+        $connector->connect($config, []);
+        $this->clock->advance(999);
+        $connector->connect($config, []);
+        $this->assertSame(1, $this->discoveries, 'cached');
+
+        MasterResolver::flushState();
+
+        $connection = $connector->connect($config, []);
+        $this->assertSame(2, $this->discoveries, 'asked again');
+
+        $this->clock->advance(1);
+        $this->follow($connection)($connection->client());
+        $this->assertSame(2, $this->discoveries, 'a new check, which is not due yet');
+    }
+
     /**
      * The connections of a process ask once for all of them, and those opened later start on the new master. The first
      * sentinel is down.
