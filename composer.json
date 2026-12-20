@@ -77,7 +77,7 @@
     "extra": {
         "laravel": {
             "providers": [
-                "Tgi\\LaravelPhpRedisSentinel\\RedisSentinelServiceProvider"
+                "Tgi\\LaravelPhpRedisSentinel\\PhpRedisSentinelServiceProvider"
             ]
         }
     },

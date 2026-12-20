@@ -22,7 +22,7 @@ use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
  *
  * @api
  */
-final class RedisSentinelServiceProvider extends ServiceProvider
+final class PhpRedisSentinelServiceProvider extends ServiceProvider
 {
     /**
      * Register the package services.

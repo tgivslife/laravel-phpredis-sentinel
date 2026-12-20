@@ -12,7 +12,7 @@ use Redis;
 use ReflectionProperty;
 use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisTopologyConnector;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
-use Tgi\LaravelPhpRedisSentinel\RedisSentinelServiceProvider;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinelServiceProvider;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RedisManagerConnector;
 
 /**
@@ -33,7 +33,7 @@ final class LateProviderRegistrationTest extends TestCase
         $this->assertInstanceOf(PhpRedisConnector::class, RedisManagerConnector::of($redis));
         $this->assertNotInstanceOf(PhpRedisTopologyConnector::class, RedisManagerConnector::of($redis));
 
-        $app->register(RedisSentinelServiceProvider::class);
+        $app->register(PhpRedisSentinelServiceProvider::class);
 
         $this->assertInstanceOf(PhpRedisTopologyConnector::class, RedisManagerConnector::of($redis));
         $this->assertSame(['cache' => $opened], $redis->connections(), 'no connection is purged');
@@ -47,7 +47,7 @@ final class LateProviderRegistrationTest extends TestCase
 
         $app['config']->set('database.redis', ['client' => 'predis', 'default' => ['sentinel_hosts' => 's1:26379']]);
 
-        $app->register(RedisSentinelServiceProvider::class);
+        $app->register(PhpRedisSentinelServiceProvider::class);
 
         $this->expectExceptionObject(new SentinelConfigurationException(
             'connection [default] has sentinel_hosts, but database.redis.client is predis: set it to phpredis.'

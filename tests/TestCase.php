@@ -6,14 +6,14 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests;
 
 use Illuminate\Contracts\Foundation\Application;
 use Orchestra\Testbench\TestCase as Orchestra;
-use Tgi\LaravelPhpRedisSentinel\RedisSentinelServiceProvider;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinelServiceProvider;
 
 abstract class TestCase extends Orchestra
 {
     protected function getPackageProviders($app): array
     {
         return [
-            RedisSentinelServiceProvider::class,
+            PhpRedisSentinelServiceProvider::class,
         ];
     }
 
