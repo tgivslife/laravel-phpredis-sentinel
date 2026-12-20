@@ -19,8 +19,7 @@ use Throwable;
 /**
  * Finds the master by asking the sentinels, and keeps its address for the process.
  *
- * It only knows what the sentinels say. Whether a node they name can be used shows when a client of it is opened, so
- * whoever opens one tells it, with remember() or forget().
+ * Whoever opens a client of a node they name tells it whether that worked, with remember() or forget().
  *
  * @internal
  */
@@ -29,9 +28,7 @@ class MasterResolver
     /**
      * Per-process master address cache: cacheKey() => [host, port].
      *
-     * Holds only a node whose client was built and, on a rediscovery, verified as master, and drops one whose client
-     * failed, so a stale entry costs one failed attempt before the retry rediscovers.
-     * No cross-process cache by design.
+     * A stale entry costs one failed attempt, before the retry rediscovers.
      *
      * @var array<string, array{0: string, 1: int}>
      */
@@ -55,13 +52,9 @@ class MasterResolver
     ) {}
 
     /**
-     * The master cache key: the service, the sentinel endpoints and a hash of how the sentinels are reached, their
-     * credentials and TLS settings.
+     * The master cache key: the service, the sentinel endpoints and a hash of their credentials and TLS settings.
      *
-     * A cache hit asks no sentinel, so connections that differ only in those must not share an entry: one with a wrong
-     * password or CA, or no TLS at all, would work until its first rediscovery, during a failover. Only a hash of them
-     * goes into the key, never the values. The context is hashed as configured, so two forms of the same options cost
-     * one discovery more.
+     * Without that hash, a wrong password would go unnoticed until the first rediscovery, during a failover.
      *
      * @param  list<array{0: string, 1: int}>  $hosts  The sentinels, parsed.
      * @param  array<string, mixed>  $config
@@ -84,16 +77,9 @@ class MasterResolver
     }
 
     /**
-     * The nodes to try as the master: those the sentinels name, each once, asking the configured hosts in order.
+     * The nodes to try as the master: the cached one alone, or those the sentinels name, each once.
      *
-     * The next sentinel is asked only when the caller wants another address, and it stops at the first node it can
-     * use, so most often one is asked. A sentinel that was cut off during a failover goes on naming the old master,
-     * and the next one may know better.
-     *
-     * Unreachable and unaware sentinels are skipped; when none names a master, the exception names every host tried
-     * and records whether any answered, which separates an election from an outage.
-     * Under a deadline each probe waits at most what is left, and once nothing is left the rest are named as not tried.
-     * A cached address comes alone, since it is a retry that rediscovers.
+     * The next sentinel is asked only when the caller wants another node.
      *
      * @param  bool  $refresh  Whether to ask the sentinels even when the address is cached.
      * @return Generator<int, array{0: string, 1: int}>

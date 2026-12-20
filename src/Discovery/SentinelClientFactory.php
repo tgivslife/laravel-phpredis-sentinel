@@ -14,8 +14,7 @@ use Tgi\LaravelPhpRedisSentinel\Support\PhpRedisVersion;
 /**
  * Builds RedisSentinel clients from a `database.redis.*` connection configuration.
  *
- * Everything that talks to the sentinels goes through here, so host parsing and ACL semantics are defined once.
- * Used by the connector to discover the master, and by applications that inspect the sentinel fleet with the same settings.
+ * For the connector, and for applications that inspect the sentinels with the same settings.
  *
  * @api
  */
@@ -57,17 +56,17 @@ class SentinelClientFactory
     /**
      * The RedisSentinel constructor options for one sentinel host.
      *
-     * Sentinel auth follows Redis 6.2+ semantics: an ACL [user, password] pair when both are set, the bare requirepass
-     * password when only that is, no auth key otherwise.
-     * A username without a password is refused rather than quietly downgraded - it authenticates nothing, and silently
-     * talking to the sentinels anonymously is the kind of thing that only surfaces when an ACL finally starts being enforced.
-     * The password is sent as written: spaces around it are part of it, and one made only of spaces counts as set.
-     *
-     * TLS to the sentinels is configured apart from the data nodes' `scheme` and `context`, as the two sides often
-     * differ: `sentinel_scheme` goes before the host (`tls://`), and `sentinel_context` becomes the `ssl` option.
+     * Authenticates with a username and password, or with the password alone, as Redis 6.2 and later take them.
      *
      * @param  array<string, mixed>  $config
-     * @return array{host: string, port: int, connectTimeout: float, readTimeout: float, auth?: string|array{0: string, 1: string}, ssl?: array<array-key, mixed>}
+     * @return array{
+     *     host: string,
+     *     port: int,
+     *     connectTimeout: float,
+     *     readTimeout: float,
+     *     auth?: string|array{0: string, 1: string},
+     *     ssl?: array<array-key, mixed>,
+     * }
      *
      * @throws SentinelConfigurationException When only one half of the sentinel credentials is configured, a
      *                                        setting is not a scalar, the username holds whitespace, the timeout
@@ -110,11 +109,9 @@ class SentinelClientFactory
     }
 
     /**
-     * The host with the scheme before it, an IPv6 address in brackets so the two can be told apart; unchanged without
-     * a scheme.
+     * The host with the scheme before it, an IPv6 address in brackets; unchanged without a scheme.
      *
-     * The scheme must be one of PHP's stream transports, as written (they are case-sensitive): with another,
-     * RedisSentinel fails with the same "went away" as a sentinel that is down, so a typo would read as an outage.
+     * With a scheme PHP does not support, RedisSentinel would fail as if the sentinel were down.
      *
      * @throws SentinelConfigurationException When the scheme is not a transport PHP supports.
      */

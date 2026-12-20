@@ -14,15 +14,6 @@ use Throwable;
  * Asks the sentinels now and then which node is the master, so that a connection held open leaves one that has been
  * replaced.
  *
- * After a planned failover Redis lets the old master take writes for about 10 s more, and drops them when it becomes a
- * replica; only then does it close its clients, which is the first they hear of it.
- *
- * A node counts as the master once more than half of the configured sentinels name it. A failover takes that many
- * too, and no sentinel goes back to an older one, so one that is outdated cannot take a connection back.
- *
- * A check delays the command it runs before by `sentinel_timeout` at most, opening the new client included. The more it
- * took, the longer until the next one, and a sentinel that did not answer is asked last from then on.
- *
  * One check serves every connection of the process that has the same settings.
  *
  * @internal
@@ -64,8 +55,7 @@ class MasterCheck
     /**
      * The client in use, or a client of the new master if the master has moved.
      *
-     * Nothing is raised: a check that fails leaves the connection where it is, as does a new master that cannot be used
-     * yet, until the next one is due.
+     * Nothing is raised: a check that fails leaves the connection where it is until the next one is due.
      *
      * @param  array{0: string, 1: int}|null  $node  The node the client is on.
      * @param  Closure(string, int, RecoveryDeadline): (array{0: string, 1: int}|null)  $ask  The master one sentinel
