@@ -82,22 +82,28 @@ final class RedisSentinelServiceProvider extends ServiceProvider
         $client = is_string($client) ? $client : get_debug_type($client);
         $wrongClient = ", but database.redis.client is {$client}: set it to phpredis";
 
-        foreach ($redis as $name => $entry) {
-            if ($name === 'client' || ! is_array($entry)) {
-                continue;
-            }
+        foreach (array_filter($redis, is_array(...)) as $name => $entry) {
+            match ($name) {
+                'client' => null,
+                'options' => self::refuse('the global Redis options have ', $entry, "{$wrongClient}, and move the key onto the Sentinel connection itself."),
+                'clusters' => self::refuseSentinelKeysInClusters($entry),
+                default => self::refuseSentinelKeysInConnection($name, $entry, $wrongClient),
+            };
+        }
+    }
 
-            if ($name === 'options') {
-                self::refuse('the global Redis options have ', $entry, "{$wrongClient}, and move the key onto the Sentinel connection itself.");
-            } elseif ($name === 'clusters') {
-                self::refuseSentinelKeysInClusters($entry);
-            } else {
-                self::refuse("connection [{$name}] has ", $entry, "{$wrongClient}.");
+    /**
+     * @param  array<array-key, mixed>  $connection  A `database.redis.*` entry.
+     * @param  string  $wrongClient  Names the client, and the one to set, for the message.
+     *
+     * @throws SentinelConfigurationException When the connection or its options carry a `sentinel_` key.
+     */
+    private static function refuseSentinelKeysInConnection(int|string $name, array $connection, string $wrongClient): void
+    {
+        self::refuse("connection [{$name}] has ", $connection, "{$wrongClient}.");
 
-                if (is_array($entry['options'] ?? null)) {
-                    self::refuse("connection [{$name}] has ", $entry['options'], " in its options{$wrongClient}, and move the key onto the connection itself.");
-                }
-            }
+        if (is_array($connection['options'] ?? null)) {
+            self::refuse("connection [{$name}] has ", $connection['options'], " in its options{$wrongClient}, and move the key onto the connection itself.");
         }
     }
 
@@ -109,15 +115,13 @@ final class RedisSentinelServiceProvider extends ServiceProvider
      */
     private static function refuseSentinelKeysInClusters(array $clusters): void
     {
-        foreach ($clusters as $name => $cluster) {
-            if (! is_array($cluster)) {
-                continue;
-            }
-
+        foreach (array_filter($clusters, is_array(...)) as $name => $cluster) {
             // Whatever the client, a Cluster is never a Sentinel connection: changing the client would not help.
-            $place = $name === 'options' ? 'the options shared by the Redis Clusters have ' : "Redis Cluster [{$name}] has ";
+            [$place, $arrays] = $name === 'options'
+                ? ['the options shared by the Redis Clusters have ', [$cluster]]
+                : ["Redis Cluster [{$name}] has ", array_filter($cluster, is_array(...))];
 
-            foreach ($name === 'options' ? [$cluster] : array_filter($cluster, is_array(...)) as $settings) {
+            foreach ($arrays as $settings) {
                 self::refuse($place, $settings, ', but a Cluster is never a Sentinel connection.');
             }
         }
