@@ -5,7 +5,7 @@
     "license": "MIT",
     "require": {
         "laravel/framework": "^13.0",
-        "laravel/horizon": "^5.48",
+        "laravel/horizon": "^5.47",
         "tgivslife/laravel-phpredis-sentinel": "@dev"
     },
     "repositories": [
