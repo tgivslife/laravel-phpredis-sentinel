@@ -263,6 +263,28 @@ final class ConnectionSettings
     }
 
     /**
+     * Refuse a retry setting in an options array of a Sentinel connection, where it would be ignored, spelled right
+     * or not.
+     *
+     * Not `retry_interval`, which is Laravel's: it reads that one from the options too.
+     *
+     * @param  string  $place  Which options array, for the message.
+     * @param  array<array-key, mixed>  $options
+     *
+     * @throws SentinelConfigurationException When the array holds another key starting with `retry_`.
+     */
+    public static function refuseRetryKeysIn(string $place, array $options): void
+    {
+        $key = self::firstUnknownKey($options, 'retry_', ['retry_interval']);
+
+        if ($key !== null) {
+            throw new SentinelConfigurationException(
+                "{$key} must not be set in {$place}: the package reads the retry settings only on the Sentinel connection itself."
+            );
+        }
+    }
+
+    /**
      * The first key of an array that starts with `sentinel_`, in any case, or null when there is none.
      *
      * @param  array<array-key, mixed>  $settings
@@ -320,17 +342,34 @@ final class ConnectionSettings
      */
     private static function refuseUnknownKeys(array $config, string $prefix, array $settings, string $kind): void
     {
+        $key = self::firstUnknownKey($config, $prefix, $settings);
+
+        if ($key !== null) {
+            throw new SentinelConfigurationException(sprintf(
+                '%s is not %s; the settings are %s and %s.',
+                $key,
+                $kind,
+                implode(', ', array_slice($settings, 0, -1)),
+                $settings[array_key_last($settings)],
+            ));
+        }
+    }
+
+    /**
+     * The first key that starts with the prefix, in any case, and is not one of the known ones, or null.
+     *
+     * @param  array<array-key, mixed>  $config
+     * @param  list<string>  $known
+     */
+    private static function firstUnknownKey(array $config, string $prefix, array $known): ?string
+    {
         foreach (array_keys($config) as $key) {
-            if (is_string($key) && str_starts_with(strtolower($key), $prefix) && ! in_array($key, $settings, true)) {
-                throw new SentinelConfigurationException(sprintf(
-                    '%s is not %s; the settings are %s and %s.',
-                    $key,
-                    $kind,
-                    implode(', ', array_slice($settings, 0, -1)),
-                    $settings[array_key_last($settings)],
-                ));
+            if (is_string($key) && str_starts_with(strtolower($key), $prefix) && ! in_array($key, $known, true)) {
+                return $key;
             }
         }
+
+        return null;
     }
 
     /**

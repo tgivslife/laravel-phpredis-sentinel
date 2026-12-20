@@ -168,6 +168,8 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         self::refuseAddressIn('the global Redis options', $options);
         ConnectionSettings::refuseSentinelKeysIn("the connection's options", $formattedOptions);
         ConnectionSettings::refuseSentinelKeysIn('the global Redis options', $options);
+        ConnectionSettings::refuseRetryKeysIn("the connection's options", $formattedOptions);
+        ConnectionSettings::refuseRetryKeysIn('the global Redis options', $options);
         ConnectionSettings::refuseUnknownSentinelKeys($config);
         ConnectionSettings::refuseUnknownRetryKeys($config);
         // Read by the connection, when a write may have run; checked here, so that a bad value fails before that.

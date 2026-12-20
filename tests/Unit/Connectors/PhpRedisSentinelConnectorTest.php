@@ -390,6 +390,55 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         ];
     }
 
+    /**
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('retryKeysInOptions')]
+    public function test_a_retry_key_in_options_is_refused_before_anything_is_contacted(array $settings, array $options, string $message): void
+    {
+        // Read from the connection itself too: retry_attempts => 0 in the options would go on retrying.
+        try {
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect($this->config('s1:26379', $settings), $options);
+
+            $this->fail('Expected the retry setting in the options to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertSame($message, $exception->getMessage());
+            $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
+            $this->assertSame([], $this->clientHosts, 'no client is built');
+        }
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, array<string, mixed>, string}>
+     */
+    public static function retryKeysInOptions(): array
+    {
+        return [
+            "in the connection's options" => [
+                ['options' => ['retry_attempts' => 0]],
+                [],
+                "retry_attempts must not be set in the connection's options: the package reads the retry settings only on the Sentinel connection itself.",
+            ],
+            'a default in the global options' => [
+                [],
+                ['retry_deadline' => 10000],
+                'retry_deadline must not be set in the global Redis options: the package reads the retry settings only on the Sentinel connection itself.',
+            ],
+            'misspelled' => [
+                ['options' => ['retry_atempts' => 0]],
+                [],
+                "retry_atempts must not be set in the connection's options: the package reads the retry settings only on the Sentinel connection itself.",
+            ],
+            'retry_interval in a case Laravel does not read' => [
+                ['options' => ['Retry_Interval' => 100]],
+                [],
+                "Retry_Interval must not be set in the connection's options: the package reads the retry settings only on the Sentinel connection itself.",
+            ],
+        ];
+    }
+
     #[DataProvider('sentinelKeysNeverRead')]
     public function test_a_sentinel_key_that_is_not_a_setting_is_refused_before_anything_is_contacted(string $key): void
     {
@@ -454,12 +503,29 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         ];
     }
 
-    public function test_laravels_retry_interval_reaches_the_client(): void
+    /**
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('retryIntervals')]
+    public function test_laravels_retry_interval_reaches_the_client_from_wherever_laravel_reads_it(array $settings, array $options): void
     {
         $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
-            ->connect($this->config('s1:26379', ['retry_interval' => 100]), []);
+            ->connect($this->config('s1:26379', $settings), $options);
 
         $this->assertSame(100, $this->clientConfigs[0]['retry_interval'] ?? null);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, array<string, mixed>}>
+     */
+    public static function retryIntervals(): array
+    {
+        return [
+            'on the connection' => [['retry_interval' => 100], []],
+            "in the connection's options" => [['options' => ['retry_interval' => 100]], []],
+            'in the global options' => [[], ['retry_interval' => 100]],
+        ];
     }
 
     public function test_a_host_and_port_on_the_connection_itself_are_replaced_by_the_discovered_master(): void
