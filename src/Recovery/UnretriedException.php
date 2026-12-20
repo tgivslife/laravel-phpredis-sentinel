@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tgi\LaravelPhpRedisSentinel\Connections;
+namespace Tgi\LaravelPhpRedisSentinel\Recovery;
 
 use RuntimeException;
 use Throwable;
@@ -13,7 +13,7 @@ use Throwable;
  *
  * @internal
  */
-final class UnretriedFailure extends RuntimeException
+final class UnretriedException extends RuntimeException
 {
     public function __construct(public readonly Throwable $failure)
     {

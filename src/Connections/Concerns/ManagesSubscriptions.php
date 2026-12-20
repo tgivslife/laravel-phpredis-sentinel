@@ -8,7 +8,7 @@ use Closure;
 use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\Subscription;
-use Tgi\LaravelPhpRedisSentinel\Connections\UnretriedFailure;
+use Tgi\LaravelPhpRedisSentinel\Recovery\UnretriedException;
 use Throwable;
 
 /**
@@ -136,7 +136,7 @@ trait ManagesSubscriptions
             try {
                 $callback($message, $channel);
             } catch (Throwable $exception) {
-                $failure = ! $subscription->ended() && self::failedOn($client, $exception) ? $exception : new UnretriedFailure($exception);
+                $failure = ! $subscription->ended() && self::failedOn($client, $exception) ? $exception : new UnretriedException($exception);
             }
 
             if ($failure !== null || $subscription->ended()) {

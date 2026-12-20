@@ -23,6 +23,7 @@ use Tgi\LaravelPhpRedisSentinel\Recovery\MayHaveRunException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
+use Tgi\LaravelPhpRedisSentinel\Recovery\UnretriedException;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
 use Throwable;
@@ -379,7 +380,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         try {
             $this->events?->dispatch($event);
         } catch (Throwable $exception) {
-            throw new UnretriedFailure($exception);
+            throw new UnretriedException($exception);
         }
     }
 
@@ -421,7 +422,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
                 max(0, (int) ceil(($wait ?? 0) * 1000)),
                 $name === null ? null : $operation->outcome(...),
             );
-        } catch (UnretriedFailure $unretried) {
+        } catch (UnretriedException $unretried) {
             throw $unretried->failure;
         } catch (SentinelFailoverException $exception) {
             // Flag for a lazy rebuild, since rebuilding now would spend time the deadline refused;
@@ -505,7 +506,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
         if ($retryable && ($openedByHand || ($operation->name !== 'transaction' && self::lostWatch($exception)))) {
             $this->abandonClient();
 
-            return new UnretriedFailure($failure);
+            return new UnretriedException($failure);
         }
 
         // Opened by hand: transaction() discards its own before the failure gets here.

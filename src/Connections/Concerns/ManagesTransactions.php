@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tgi\LaravelPhpRedisSentinel\Connections\Concerns;
 
 use Redis;
-use Tgi\LaravelPhpRedisSentinel\Connections\UnretriedFailure;
+use Tgi\LaravelPhpRedisSentinel\Recovery\UnretriedException;
 use Throwable;
 
 /**
@@ -171,7 +171,7 @@ trait ManagesTransactions
             if (self::lostWatch($exception) && $this->retryPolicy->isRetryable($exception)) {
                 $this->abandonClient();
 
-                throw new UnretriedFailure($exception);
+                throw new UnretriedException($exception);
             }
 
             throw $exception;
@@ -257,7 +257,7 @@ trait ManagesTransactions
         try {
             $callback($opened);
         } catch (Throwable $exception) {
-            throw self::failedOn($opened, $exception) ? $exception : new UnretriedFailure($exception);
+            throw self::failedOn($opened, $exception) ? $exception : new UnretriedException($exception);
         }
     }
 
