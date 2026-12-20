@@ -240,6 +240,8 @@ services:
     working_dir: /package
     environment:
       INTEGRATION_CONTAINER: 1
+      # Composer's own variable: with 1, the Horizon tests install their application with the lowest versions it allows.
+      COMPOSER_PREFER_LOWEST: ${COMPOSER_PREFER_LOWEST:-0}
     volumes:
       - ..:/package
       - /var/run/docker.sock:/var/run/docker.sock
