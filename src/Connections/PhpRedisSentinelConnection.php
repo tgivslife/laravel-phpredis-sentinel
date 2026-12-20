@@ -18,10 +18,10 @@ use Tgi\LaravelPhpRedisSentinel\Connections\Concerns\ManagesTransactions;
 use Tgi\LaravelPhpRedisSentinel\Connections\Concerns\RunsBlockingPops;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MasterMovedException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MayHaveRunException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
-use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Recovery\UnretriedException;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
@@ -744,7 +744,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
      * Move to the new master if the master has moved, which the old one does not tell its clients for a while.
      *
      * Not inside a transaction, pipeline or WATCH opened by hand, nor in a subscription's callback, all of which belong
-     * to the client. Nor with the retries suppressed, which is to see Redis as it is, or on a client to be rebuilt
+     * to the client. Nor with the retries disabled, which is to see Redis as it is, or on a client to be rebuilt
      * anyway.
      *
      * @throws RedisException When the old client had a WATCH the connection did not see: see leave().
@@ -752,7 +752,7 @@ final class PhpRedisSentinelConnection extends PhpRedisConnection
     private function followMaster(): void
     {
         if ($this->follow === null || $this->clientIsStale || $this->subscription !== null
-            || RetrySuppression::active() || $this->openedByHand()) {
+            || PhpRedisSentinel::retriesDisabled() || $this->openedByHand()) {
             return;
         }
 

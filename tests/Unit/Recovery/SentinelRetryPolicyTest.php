@@ -12,9 +12,9 @@ use RuntimeException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MayHaveRunException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
-use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\FakeClock;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
@@ -840,14 +840,14 @@ final class SentinelRetryPolicyTest extends TestCase
         }
     }
 
-    public function test_suppression_makes_the_first_failure_final(): void
+    public function test_without_retries_the_first_failure_is_final(): void
     {
         // Process-wide, since connecting is retried before any Connection exists to configure.
         $calls = 0;
 
         try {
             // Not an arrow function: it copies $calls, so the count stays 0 and the test fails for the wrong reason.
-            RetrySuppression::during(function () use (&$calls): void {
+            PhpRedisSentinel::withoutRetries(function () use (&$calls): void {
                 $this->policy()->run(
                     function () use (&$calls): void {
                         $calls++;
@@ -865,11 +865,11 @@ final class SentinelRetryPolicyTest extends TestCase
         }
     }
 
-    public function test_suppression_does_not_leak_past_the_callback(): void
+    public function test_the_retries_are_back_on_after_the_callback(): void
     {
         // A leaked flag would silently disable failover recovery for the rest of the process.
         try {
-            RetrySuppression::during(static fn () => throw new RuntimeException('probe blew up'));
+            PhpRedisSentinel::withoutRetries(static fn () => throw new RuntimeException('probe blew up'));
         } catch (RuntimeException) {
             // Expected.
         }
@@ -891,10 +891,10 @@ final class SentinelRetryPolicyTest extends TestCase
         $this->assertSame(2, $calls, 'retries must be back on once the probe returns');
     }
 
-    public function test_suppression_nests_without_clobbering_the_outer_scope(): void
+    public function test_an_inner_callback_does_not_bring_the_retries_back_for_the_outer_one(): void
     {
-        RetrySuppression::during(function (): void {
-            RetrySuppression::during(static fn () => null);
+        PhpRedisSentinel::withoutRetries(function (): void {
+            PhpRedisSentinel::withoutRetries(static fn () => null);
 
             $calls = 0;
 

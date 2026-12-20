@@ -121,7 +121,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelConfigurationException When the configuration is unusable.
      * @throws SentinelDiscoveryException When no sentinel answers.
-     * @throws SentinelFailoverException When the retry budget is spent, or at the first failover while retries are suppressed.
+     * @throws SentinelFailoverException When the retry budget is spent, or at the first failover while retries are disabled.
      * @throws RedisException When the master refuses setup for a reason that is not a failover, such as a wrong password.
      * @throws RuntimeException When phpredis is missing or older than the package supports.
      */

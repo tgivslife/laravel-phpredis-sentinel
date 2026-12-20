@@ -10,7 +10,7 @@ use PHPUnit\Framework\TestCase;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
-use Tgi\LaravelPhpRedisSentinel\Recovery\RetrySuppression;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\FakeClock;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\LosingClient;
@@ -154,12 +154,12 @@ final class FollowMasterTest extends TestCase
     /**
      * A health check has the retries off to see Redis as it is.
      */
-    public function test_with_the_retries_suppressed_the_connection_stays(): void
+    public function test_with_the_retries_disabled_the_connection_stays(): void
     {
         $connection = $this->connection($old = new LosingClient(null));
         $this->moved = new LosingClient(null);
 
-        RetrySuppression::during(static fn () => $connection->ping());
+        PhpRedisSentinel::withoutRetries(static fn () => $connection->ping());
 
         $this->assertSame([], $this->asked);
         $this->assertSame(['ping'], $old->sent());

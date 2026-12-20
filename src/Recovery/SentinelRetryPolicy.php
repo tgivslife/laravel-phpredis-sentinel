@@ -13,6 +13,7 @@ use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Throwable;
 
@@ -259,12 +260,12 @@ final class SentinelRetryPolicy
 
     /**
      * Whether a failover-class failure is raised rather than retried: the operation must not be sent again, retries
-     * are suppressed, or the budget is spent.
+     * are disabled, or the budget is spent.
      */
     private function mustGiveUp(Throwable $exception, int $attempts, ?RecoveryDeadline $deadline): bool
     {
         return $exception instanceof MayHaveRunException
-            || RetrySuppression::active()
+            || PhpRedisSentinel::retriesDisabled()
             || $attempts >= $this->attempts
             || $this->deadlineWouldPass($deadline);
     }
