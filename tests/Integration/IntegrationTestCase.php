@@ -127,8 +127,9 @@ abstract class IntegrationTestCase extends TestCase
      */
     protected function failOverAndWaitForTheDemotion(): int
     {
+        $old = Servers::namedMaster();
         $master = Servers::failover();
-        Servers::waitUntil(fn (): bool => Servers::role(Servers::MASTER) === 'slave', self::RECOVERY_SECONDS, 'the old master to be demoted');
+        Servers::waitUntil(fn (): bool => Servers::role($old) === 'slave', self::RECOVERY_SECONDS, 'the old master to be demoted');
 
         return $master;
     }

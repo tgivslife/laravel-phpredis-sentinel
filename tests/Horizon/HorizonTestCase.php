@@ -25,7 +25,8 @@ abstract class HorizonTestCase extends IntegrationTestCase
     protected HorizonApplication $horizon;
 
     /**
-     * A connection to the canonical master, in the queue's database, with no prefix.
+     * A connection to the canonical master, in the queue's database, with no prefix. A test that changes the master
+     * connects to the new one.
      */
     protected Redis $master;
 
@@ -52,15 +53,17 @@ abstract class HorizonTestCase extends IntegrationTestCase
      * @param  list<string>  $names
      * @param  int  $failures  How many of each job's first attempts fail.
      * @param  int|null  $delay  Seconds before a job may run; a job without wakes a worker that waits for one.
+     * @param  bool  $waits  Whether a job waits, once it runs, until the test lets it go on.
      * @return array<string, string>
      */
-    protected function dispatch(array $names, int $failures = 0, ?int $delay = null): array
+    protected function dispatch(array $names, int $failures = 0, ?int $delay = null, bool $waits = false): array
     {
         $ids = $this->horizon->run(sprintf(
-            '$ids = []; foreach (%s as $name) { $ids[$name] = app(\'queue\')->%s new App\Jobs\RecordRun($name, %d)); } return $ids;',
+            '$ids = []; foreach (%s as $name) { $ids[$name] = app(\'queue\')->%s new App\Jobs\RecordRun($name, %d, %s)); } return $ids;',
             var_export($names, true),
             $delay === null ? 'push(' : "later({$delay},",
             $failures,
+            var_export($waits, true),
         ));
         $this->assertIsArray($ids);
 
@@ -72,11 +75,11 @@ abstract class HorizonTestCase extends IntegrationTestCase
      *
      * @param  array<string, string>  $ids
      */
-    protected function waitForStatus(string $status, array $ids): void
+    protected function waitForStatus(string $status, array $ids, float $seconds = self::JOB_SECONDS): void
     {
         Servers::waitUntil(
             fn (): bool => array_unique($this->statuses($ids)) === [$status],
-            self::JOB_SECONDS,
+            $seconds,
             "Horizon to record every job as {$status}",
         );
     }
@@ -90,15 +93,5 @@ abstract class HorizonTestCase extends IntegrationTestCase
     protected function statuses(array $ids): array
     {
         return array_map(fn (string $id): mixed => $this->master->hGet("horizon:{$id}", 'status'), array_values($ids));
-    }
-
-    /**
-     * The name of each job that ran, once for each attempt, in order.
-     *
-     * @return list<string>
-     */
-    protected function ran(): array
-    {
-        return $this->master->lRange('app:ran', 0, -1);
     }
 }

@@ -16,7 +16,7 @@ final class JobsTest extends HorizonTestCase
         $ids = $this->dispatch($names = array_map(static fn (int $number): string => "job-{$number}", range(1, 20)));
         $this->waitForStatus('completed', $ids);
 
-        $this->assertEqualsCanonicalizing($names, $this->ran());
+        $this->assertEqualsCanonicalizing($names, $this->horizon->ran());
         $this->assertEqualsCanonicalizing(array_values($ids), $this->master->zRange('horizon:completed_jobs', 0, -1));
         $this->assertSame(0, $this->master->zCard('horizon:pending_jobs'));
         $this->assertSame(0, $this->master->exists('app:queues:default', 'app:queues:default:reserved'));
@@ -34,10 +34,10 @@ final class JobsTest extends HorizonTestCase
         $this->waitForStatus('failed', $fails);
         $this->assertSame(['pending'], $this->statuses($delayed));
         $this->assertSame(1, $this->master->zCard('app:queues:default:delayed'));
-        $this->assertEqualsCanonicalizing(['recovers', 'recovers', 'fails', 'fails'], $this->ran());
+        $this->assertEqualsCanonicalizing(['recovers', 'recovers', 'fails', 'fails'], $this->horizon->ran());
 
         $this->waitForStatus('completed', $delayed);
-        $this->assertSame(['delayed'], array_slice($this->ran(), 4));
+        $this->assertSame(['delayed'], array_slice($this->horizon->ran(), 4));
 
         $this->assertSame(array_values($fails), $this->master->zRange('horizon:failed_jobs', 0, -1));
         $this->assertStringContainsString('[fails] failed on attempt 2.', (string) $this->master->hGet("horizon:{$fails['fails']}", 'exception'));

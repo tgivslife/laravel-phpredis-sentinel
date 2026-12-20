@@ -14,7 +14,7 @@ return [
             'minProcesses' => 2,
             'maxProcesses' => 2,
             'tries' => 2,
-            'timeout' => 30,
+            'timeout' => (int) env('JOB_TIMEOUT', 30),
         ],
     ],
 

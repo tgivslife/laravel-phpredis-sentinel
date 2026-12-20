@@ -59,7 +59,7 @@ final class BlockingReadsTest extends HorizonTestCase
         $limit = $blockFor === null ? 4.0 : $blockFor + 3 + 4.0;
         $this->assertLessThan($limit, (hrtime(true) - $told) / 1e9, 'a worker ends once its pop returns');
 
-        $this->assertSame(['first', 'second'], $this->ran());
+        $this->assertSame(['first', 'second'], $this->horizon->ran());
         $this->assertSame([], $this->horizon->logged());
     }
 

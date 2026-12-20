@@ -29,6 +29,16 @@ final class HorizonApplication
 
     private const string LOG = self::PATH.'/storage/logs/laravel.log';
 
+    /**
+     * The name of each job that ran, a line for each attempt, as the job writes it.
+     */
+    private const string RAN = self::PATH.'/storage/logs/ran';
+
+    /**
+     * The file that the jobs that wait look for.
+     */
+    private const string GO = self::PATH.'/storage/logs/go';
+
     private static bool $installed = false;
 
     private ?Process $horizon = null;
@@ -39,7 +49,7 @@ final class HorizonApplication
     private function __construct(private readonly array $environment) {}
 
     /**
-     * The application with the given environment variables and an empty log, installed the first time.
+     * The application with the given environment variables and nothing logged or run, installed the first time.
      *
      * @param  array<string, string>  $environment
      *
@@ -52,9 +62,35 @@ final class HorizonApplication
             self::$installed = true;
         }
 
-        (new Filesystem)->delete(self::LOG);
+        (new Filesystem)->delete([self::LOG, self::RAN, self::GO]);
 
         return new self($environment);
+    }
+
+    /**
+     * The name of each job that ran, once for each attempt, in order.
+     *
+     * @return list<string>
+     */
+    public function ran(): array
+    {
+        return is_file(self::RAN) ? file(self::RAN, FILE_IGNORE_NEW_LINES) ?: [] : [];
+    }
+
+    /**
+     * Let the jobs that wait go on, and those still to run not wait.
+     */
+    public function letTheJobsGoOn(): void
+    {
+        file_put_contents(self::GO, '');
+    }
+
+    /**
+     * Have the jobs that wait do so again, from the next that runs.
+     */
+    public function holdTheJobs(): void
+    {
+        (new Filesystem)->delete(self::GO);
     }
 
     /**
@@ -139,6 +175,16 @@ final class HorizonApplication
         }, 10, "Horizon's processes to be killed");
 
         $this->horizon?->stop(0);
+    }
+
+    /**
+     * The process IDs of Horizon's master, its supervisor and its workers.
+     *
+     * @return list<int>
+     */
+    public function processIds(): array
+    {
+        return array_keys($this->processes());
     }
 
     /**

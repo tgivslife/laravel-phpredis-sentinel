@@ -10,7 +10,7 @@ return [
             'driver' => 'redis',
             'connection' => 'queue',
             'queue' => 'default',
-            'retry_after' => 90,
+            'retry_after' => (int) env('QUEUE_RETRY_AFTER', 90),
             'block_for' => $blockFor === null ? null : (int) $blockFor,
         ],
     ],

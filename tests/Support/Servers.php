@@ -213,6 +213,9 @@ final class Servers
     /**
      * Whether another failover can start: the named master has both replicas online, and every sentinel sees it and
      * both replicas healthy. Until then SENTINEL FAILOVER may answer NOGOODSLAVE.
+     *
+     * Every sentinel must also have seen both replicas report that role. One that last saw the old master as a master
+     * would otherwise demote it as soon as the next failover promotes it, which aborts that failover.
      */
     public static function readyForFailover(): bool
     {
@@ -228,7 +231,11 @@ final class Servers
                 $master = $sentinel->master(self::SERVICE);
                 $replicas = $sentinel->slaves(self::SERVICE);
 
-                if (! is_array($master) || $master['flags'] !== 'master' || ! is_array($replicas) || array_column($replicas, 'flags') !== ['slave', 'slave']) {
+                if (! is_array($master) || $master['flags'] !== 'master' || ! is_array($replicas)) {
+                    return false;
+                }
+
+                if (array_column($replicas, 'flags') !== ['slave', 'slave'] || array_column($replicas, 'role-reported') !== ['slave', 'slave']) {
                     return false;
                 }
             }
