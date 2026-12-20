@@ -423,6 +423,45 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         ];
     }
 
+    #[DataProvider('retryKeysNeverRead')]
+    public function test_a_retry_key_that_is_not_a_setting_is_refused_before_anything_is_contacted(string $key): void
+    {
+        // A misspelled retry_attempts => 0 would go on retrying 3 times.
+        try {
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect($this->config('s1:26379', [$key => 0]), []);
+
+            $this->fail('Expected the key to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertSame(
+                "{$key} is not a retry setting; the settings are retry_attempts, retry_delay, retry_deadline and retry_interval.",
+                $exception->getMessage(),
+            );
+            $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
+            $this->assertSame([], $this->clientHosts, 'no client is built');
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function retryKeysNeverRead(): array
+    {
+        return [
+            'misspelled' => ['retry_atempts'],
+            'in another case' => ['Retry_Attempts'],
+            'a queue connection\'s setting' => ['retry_after'],
+        ];
+    }
+
+    public function test_laravels_retry_interval_reaches_the_client(): void
+    {
+        $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+            ->connect($this->config('s1:26379', ['retry_interval' => 100]), []);
+
+        $this->assertSame(100, $this->clientConfigs[0]['retry_interval'] ?? null);
+    }
+
     public function test_a_host_and_port_on_the_connection_itself_are_replaced_by_the_discovered_master(): void
     {
         // Laravel's stock connection block carries both; only the options are merged over the discovered address.

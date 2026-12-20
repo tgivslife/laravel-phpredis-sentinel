@@ -57,9 +57,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
     private const array SENTINEL_CONFIG_KEYS = [
         'url',
         ...ConnectionSettings::SENTINEL_SETTINGS,
-        'retry_attempts',
-        'retry_delay',
-        'retry_deadline',
+        ...ConnectionSettings::RETRY_SETTINGS,
     ];
 
     /**
@@ -171,6 +169,7 @@ final class PhpRedisSentinelConnector extends PhpRedisConnector
         ConnectionSettings::refuseSentinelKeysIn("the connection's options", $formattedOptions);
         ConnectionSettings::refuseSentinelKeysIn('the global Redis options', $options);
         ConnectionSettings::refuseUnknownSentinelKeys($config);
+        ConnectionSettings::refuseUnknownRetryKeys($config);
         // Read by the connection, when a write may have run; checked here, so that a bad value fails before that.
         ConnectionSettings::commandRetries($config);
 

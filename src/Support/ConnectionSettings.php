@@ -8,7 +8,8 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 
 /**
  * Reads a Sentinel connection's settings: the one place their types and defaults are checked. It also defines which
- * `sentinel_` keys are the package's, and refuses one wherever the package does not read it.
+ * `sentinel_` keys are the package's, and refuses one wherever the package does not read it. A `retry_` key that is no
+ * setting is refused only on a Sentinel connection.
  *
  * A scalar is cast as PHP casts it, unless the reader states a stricter rule; anything else is refused, naming the setting.
  * Socket waits are seconds and may be fractional, as phpredis takes them; the recovery budget and the check interval
@@ -43,6 +44,15 @@ final class ConnectionSettings
         'sentinel_scheme',
         'sentinel_context',
     ];
+
+    /**
+     * The settings of the recovery budget, read on a Sentinel connection itself with the exact case.
+     *
+     * Without a `sentinel_` prefix, so that a block shared with a standalone connection may carry them.
+     *
+     * @var list<string>
+     */
+    public const array RETRY_SETTINGS = ['retry_attempts', 'retry_delay', 'retry_deadline'];
 
     /**
      * The `sentinel_timeout` setting, a sentinel probe's connect and read timeout, or its 0.5 s default when not set.
@@ -280,13 +290,44 @@ final class ConnectionSettings
      */
     public static function refuseUnknownSentinelKeys(array $config): void
     {
+        self::refuseUnknownKeys($config, 'sentinel_', self::SENTINEL_SETTINGS, 'a Sentinel setting');
+    }
+
+    /**
+     * Refuse a `retry_` key on a Sentinel connection that is not a retry setting, such as a misspelled
+     * `retry_attempts => 0`, which would otherwise go on retrying without a word.
+     *
+     * Laravel's own `retry_interval`, which it passes to phpredis, is one too. Compared with the exact case, as the
+     * Sentinel settings are.
+     *
+     * @param  array<array-key, mixed>  $config
+     *
+     * @throws SentinelConfigurationException When the connection holds a `retry_` key that is not a setting.
+     */
+    public static function refuseUnknownRetryKeys(array $config): void
+    {
+        self::refuseUnknownKeys($config, 'retry_', [...self::RETRY_SETTINGS, 'retry_interval'], 'a retry setting');
+    }
+
+    /**
+     * Refuse the first key that starts with the prefix, in any case, and is not one of the settings.
+     *
+     * @param  array<array-key, mixed>  $config
+     * @param  non-empty-list<string>  $settings
+     * @param  string  $kind  What the key would have to be, for the message.
+     *
+     * @throws SentinelConfigurationException When there is such a key.
+     */
+    private static function refuseUnknownKeys(array $config, string $prefix, array $settings, string $kind): void
+    {
         foreach (array_keys($config) as $key) {
-            if (self::isSentinelKey($key) && ! in_array($key, self::SENTINEL_SETTINGS, true)) {
+            if (is_string($key) && str_starts_with(strtolower($key), $prefix) && ! in_array($key, $settings, true)) {
                 throw new SentinelConfigurationException(sprintf(
-                    '%s is not a Sentinel setting; the settings are %s and %s.',
+                    '%s is not %s; the settings are %s and %s.',
                     $key,
-                    implode(', ', array_slice(self::SENTINEL_SETTINGS, 0, -1)),
-                    self::SENTINEL_SETTINGS[array_key_last(self::SENTINEL_SETTINGS)],
+                    $kind,
+                    implode(', ', array_slice($settings, 0, -1)),
+                    $settings[array_key_last($settings)],
                 ));
             }
         }

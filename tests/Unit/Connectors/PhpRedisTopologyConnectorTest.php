@@ -62,8 +62,9 @@ final class PhpRedisTopologyConnectorTest extends TestCase
 
     public function test_a_connection_without_sentinel_keys_goes_to_laravels_connector_unchanged(): void
     {
-        // The retry settings carry no sentinel_ prefix and are left alone: a shared body may carry them.
-        $config = ['host' => '127.0.0.1', 'port' => 6379, 'retry_attempts' => 3, 'retry_delay' => 500, 'options' => ['prefix' => 'a:']];
+        // The retry settings carry no sentinel_ prefix and are left alone: a shared body may carry them. Any other
+        // retry_ key is too: on such a connection it is not the package's to judge.
+        $config = ['host' => '127.0.0.1', 'port' => 6379, 'retry_attempts' => 3, 'retry_delay' => 500, 'retry_other' => 1, 'options' => ['prefix' => 'a:']];
         $options = ['cluster' => 'redis', 'parameters' => []];
 
         $connection = $this->connector->connect($config, $options);

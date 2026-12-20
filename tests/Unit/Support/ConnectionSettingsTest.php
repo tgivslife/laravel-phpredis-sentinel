@@ -136,4 +136,17 @@ final class ConnectionSettingsTest extends TestCase
 
         ConnectionSettings::refuseUnknownSentinelKeys(['sentinel_hots' => 's1']);
     }
+
+    public function test_the_retry_settings_and_laravels_retry_interval_pass_and_any_other_retry_key_is_refused(): void
+    {
+        ConnectionSettings::refuseUnknownRetryKeys(
+            array_fill_keys(ConnectionSettings::RETRY_SETTINGS, 1) + ['retry_interval' => 100, 'command_retries' => 1, 'max_retries' => 3, 0 => 'retry_x'],
+        );
+
+        $this->expectExceptionObject(new SentinelConfigurationException(
+            'retry_atempts is not a retry setting; the settings are retry_attempts, retry_delay, retry_deadline and retry_interval.'
+        ));
+
+        ConnectionSettings::refuseUnknownRetryKeys(['retry_atempts' => 0]);
+    }
 }
