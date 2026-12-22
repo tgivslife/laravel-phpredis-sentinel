@@ -130,26 +130,34 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     protected ?array $unpackedOptions = null;
 
     /**
+     * The database the client was on when last seen connected, for a client that replaces it; null before the first
+     * operation.
+     */
+    protected ?int $database = null;
+
+    /**
      * The connector, kept with its real signature: Laravel's `$connector` property is documented as a bare callable.
      *
-     * @var Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis
+     * @var Closure(bool=, ?RecoveryDeadline=, ?Redis=, ?int=): Redis
      */
     protected readonly Closure $rediscover;
 
     /**
      * The connector takes a refresh flag, `true` forcing a fresh discovery, and the deadline that clamps its waits.
-     * Given the client in use, it hands that back if its node is still the master. Laravel allows none, and then the
-     * client given here is kept.
+     * Given the client in use, it hands that back if its node is still the master. Given a database, it opens the
+     * client on that one rather than the configured one. Laravel allows no connector, and then the client given here
+     * is kept.
      *
      * @param  Redis  $client  The connected phpredis client.
-     * @param  (callable(bool=, ?RecoveryDeadline=, ?Redis=): Redis)|null  $connector  Builds a client.
+     * @param  (callable(bool=, ?RecoveryDeadline=, ?Redis=, ?int=): Redis)|null  $connector  Builds a client.
      * @param  array<string, mixed>  $config  The connection configuration, discovery keys already stripped.
      * @param  SentinelRetryPolicy  $retryPolicy  The failover budget shared with the connector.
      * @param  LoggerInterface  $logger  Receives the warning when a scan restarts from the start cursor.
      * @param  bool  $named  Whether its clients get a name (CLIENT SETNAME), as `name` in the configuration they are
      *                       built from says.
-     * @param  (Closure(Redis): Redis)|null  $follow  Hands back the client in use, or one of the new master if the
-     *                                                master has moved; null to find out only from a failure.
+     * @param  (Closure(Redis, ?int): Redis)|null  $follow  Hands back the client in use, or one of the new master, on
+     *                                                      the given database, if the master has moved; null to find
+     *                                                      out only from a failure.
      */
     public function __construct(
         $client,
@@ -378,15 +386,18 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         bool $repeatable = false,
     ): mixed {
         $this->reclaimHandedOut();
+        $this->noteDatabase();
         $this->followMaster();
 
         $startedOn = $this->client;
+        $database = $this->database;
         $operation = new Operation($name, $wait, $repeatable);
 
         try {
             return ($policy ?? $this->retryPolicy)->run(
                 fn (?RecoveryDeadline $deadline) => $this->attempt($operation, $callback, $deadline),
-                $this->refreshClient(...),
+                // On the database it began on, as a pipeline that has selected another is replayed whole.
+                fn (?RecoveryDeadline $deadline): ?string => $this->refreshClient($deadline, $database),
                 sprintf('connection [%s]', $this->getName() ?? 'unknown'),
                 max(0, (int) ceil(($wait ?? 0) * 1000)),
                 $name === null ? null : $operation->outcome(...),
@@ -399,6 +410,27 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
             $this->clientIsStale = $this->client === $startedOn || $this->client === $operation->failedOn;
 
             throw $exception;
+        } finally {
+            $this->noteDatabase();
+        }
+    }
+
+    /**
+     * Take note of the database the client is on, which select() may have changed, also on phpredis directly.
+     *
+     * Not once the connection is lost: phpredis then answers false, or reconnects a closed client to answer.
+     */
+    protected function noteDatabase(): void
+    {
+        if (! $this->client->isConnected()) {
+            return;
+        }
+
+        /** @var int|false $database False when a client that was reset cannot log in again. */
+        $database = $this->client->getDbNum();
+
+        if ($database !== false) {
+            $this->database = $database;
         }
     }
 
@@ -633,7 +665,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         try {
-            $this->replaceClient(($this->rediscover)(true, $deadline));
+            $this->replaceClient(($this->rediscover)(true, $deadline, null, $this->database));
         } catch (SentinelDiscoveryException $exception) {
             if ($exception->anySentinelAnswered) {
                 throw $exception;
@@ -651,11 +683,13 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      * Replace the client with one for the freshly discovered master; returns why the rediscovery failed, or null.
      *
      * A failed rediscovery keeps the old client, which may still serve reads.
+     *
+     * @param  int|null  $database  The database to open it on; null for the configured one.
      */
-    protected function refreshClient(?RecoveryDeadline $deadline = null): ?string
+    protected function refreshClient(?RecoveryDeadline $deadline, ?int $database): ?string
     {
         try {
-            $this->replaceClient(($this->rediscover)(true, $deadline));
+            $this->replaceClient(($this->rediscover)(true, $deadline, null, $database));
         } catch (Throwable $exception) {
             return $exception->getMessage();
         }
@@ -678,7 +712,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         $old = $this->client;
-        $client = ($this->follow)($old);
+        $client = ($this->follow)($old, $this->database);
 
         if ($client === $old) {
             return;

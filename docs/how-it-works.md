@@ -147,6 +147,8 @@ A rediscovery between two attempts that fails keeps the old client as well, sinc
 
 A client that is replaced is not closed. Its socket may be a persistent one that another connection shares, and dropping it is enough.
 
+**The new client is on the database the old one was on,** which `select()` may have changed since the connection opened. phpredis no longer tells the database once the connection is lost, and reconnects a closed client to answer, so the connection takes note of it before and after every operation, and before it closes a client. A retry on a new client goes back to the database the operation began on, as a pipeline that selects another is replayed whole. A new master that refuses that database is not used: phpredis answers false and stays on database 0, where the next write would go. A `SELECT` sent as a raw command is lost, as under Laravel, because phpredis doesn't see it.
+
 **`withoutSerializationOrCompression()`** turns two options off for the length of a callback. Laravel does that on the client it holds at the start. A failover inside the callback replaces that client, so the package turns the options off on the new one too, and restores them on the one in use at the end. A nested call finds them off already and leaves them to the outer one.
 
 ## Transactions, pipelines and WATCH

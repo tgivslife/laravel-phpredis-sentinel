@@ -805,6 +805,11 @@ final class SubscriptionHandlerTest extends TestCase
                 return true;
             }
 
+            public function getDbNum(): int
+            {
+                return 0;
+            }
+
             public function isConnected(): bool
             {
                 return $this->connected;

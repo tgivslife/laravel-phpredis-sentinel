@@ -119,9 +119,9 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $policy = SentinelRetryPolicy::fromConfig($config, $this->logger, $this->clock);
         $check = $this->resolver->check($settings);
 
-        $connector = fn (bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null): Redis => $this->connectToMaster(
-            $settings, $policy, $check, $refresh, $deadline, $current,
-        );
+        $connector = fn (
+            bool $refresh = true, ?RecoveryDeadline $deadline = null, ?Redis $current = null, ?int $selected = null,
+        ): Redis => $this->connectToMaster($settings, $policy, $check, $refresh, $deadline, $current, $selected);
 
         return new PhpRedisSentinelConnection(
             $this->firstClient($connector, $policy),
@@ -189,7 +189,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * The first attempt may use the cached address; every retry rediscovers, so a stale entry costs one attempt.
      *
-     * @param  Closure(bool=, ?RecoveryDeadline=, ?Redis=): Redis  $connector
+     * @param  Closure(bool=, ?RecoveryDeadline=, ?Redis=, ?int=): Redis  $connector
      */
     protected function firstClient(Closure $connector, SentinelRetryPolicy $policy): Redis
     {
@@ -211,9 +211,9 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
 
     /**
      * What the connection asks now and then whether the master has moved: it hands back the client in use, or one of
-     * the new master.
+     * the new master, on the database it is given.
      *
-     * @return Closure(Redis): Redis
+     * @return Closure(Redis, ?int=): Redis
      */
     protected function follower(SentinelConfiguration $settings, MasterCheck $check): Closure
     {
@@ -225,11 +225,14 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
             }
         };
 
-        $open = fn (string $host, int $port, RecoveryDeadline $deadline): Redis => $this->openClient(
-            $settings, $host, $port, $deadline, checkRole: true,
+        return fn (Redis $client, ?int $selected = null): Redis => $check->follow(
+            $client,
+            $this->nodes[$client] ?? null,
+            $ask,
+            fn (string $host, int $port, RecoveryDeadline $deadline): Redis => $this->openClient(
+                $settings, $host, $port, $deadline, checkRole: true, selected: $selected,
+            ),
         );
-
-        return fn (Redis $client): Redis => $check->follow($client, $this->nodes[$client] ?? null, $ask, $open);
     }
 
     /**
@@ -238,6 +241,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @param  bool  $refresh  Whether to ask the sentinels even when the address is cached, and check the node's role.
      * @param  Redis|null  $current  The client in use, if it may be handed back.
+     * @param  int|null  $selected  The database the client it replaces was on; null for the configured one.
      *
      * @throws Throwable When no node can be used; a failure that is not failover-class at once.
      */
@@ -248,6 +252,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         bool $refresh,
         ?RecoveryDeadline $deadline,
         ?Redis $current,
+        ?int $selected,
     ): Redis {
         $failures = [];
 
@@ -258,7 +263,9 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
 
             try {
                 // Sentinels that name different nodes disagree, so a second node is checked on a first attempt too.
-                $client = $this->openClient($settings, $host, $port, $deadline, checkRole: $refresh || $failures !== []);
+                $client = $this->openClient(
+                    $settings, $host, $port, $deadline, checkRole: $refresh || $failures !== [], selected: $selected,
+                );
             } catch (Throwable $exception) {
                 $this->resolver->forget($settings, $host, $port);
 
@@ -334,16 +341,24 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * Setup runs under timeouts cut to the deadline; the configured read timeout returns afterward.
      *
+     * @param  int|null  $selected  The database the client it replaces was on; null for the configured one.
+     *
      * @throws Throwable When the node cannot be reached, refuses the setup or is not the master.
      */
-    protected function openClient(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline, bool $checkRole): Redis
-    {
+    protected function openClient(
+        SentinelConfiguration $settings,
+        string $host,
+        int $port,
+        ?RecoveryDeadline $deadline,
+        bool $checkRole,
+        ?int $selected = null,
+    ): Redis {
         $client = ($this->clients)($this->clampClientTimeouts(
             ['host' => $host, 'port' => $port] + array_diff_key($settings->clientConfig, static::SETUP_COMMAND_KEYS), $settings, $deadline,
         ));
 
         try {
-            $this->sendSetupCommands($client, $settings, $deadline, "{$host}:{$port}");
+            $this->sendSetupCommands($client, $settings, $deadline, "{$host}:{$port}", $selected);
 
             if ($checkRole) {
                 $this->stage($client, $settings->readTimeout, $deadline, "the role check of [{$host}:{$port}]", function () use ($client, $host, $port): void {
@@ -365,10 +380,13 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     /**
      * Send AUTH, SELECT and CLIENT SETNAME, by the rules of Laravel's PhpRedisConnector::createClient().
      *
-     * @throws SentinelDiscoveryException Retryable: the deadline was spent before a stage started.
+     * @param  int|null  $selected  The database to select instead of the configured one.
+     *
+     * @throws SentinelDiscoveryException Retryable: the deadline was spent before a stage started, or the node refused
+     *                                    the database the connection was on.
      * @throws SentinelConfigurationException When a credential or the database is not a scalar.
      */
-    protected function sendSetupCommands(Redis $client, SentinelConfiguration $settings, ?RecoveryDeadline $deadline, string $node): void
+    protected function sendSetupCommands(Redis $client, SentinelConfiguration $settings, ?RecoveryDeadline $deadline, string $node, ?int $selected): void
     {
         $config = $settings->clientConfig;
         $readTimeout = $settings->readTimeout;
@@ -381,11 +399,17 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
             });
         }
 
-        if (isset($config['database'])) {
-            $database = ConnectionSettings::int($config, 'database', 0);
+        if (isset($config['database']) || $selected > 0) {
+            $database = $selected ?? ConnectionSettings::int($config, 'database', 0);
 
-            $this->stage($client, $readTimeout, $deadline, "SELECT on [{$node}]", static function () use ($client, $database): void {
-                $client->select($database);
+            $this->stage($client, $readTimeout, $deadline, "SELECT on [{$node}]", static function () use ($client, $database, $selected, $node): void {
+                // Ignored, a refusal would leave the client on database 0, and the next write would go there.
+                if ($client->select($database) === false && $selected !== null) {
+                    throw new SentinelDiscoveryException(
+                        "The node [{$node}] refused database {$database}, which the connection was on: {$client->getLastError()}",
+                        anySentinelAnswered: true,
+                    );
+                }
             });
         }
 

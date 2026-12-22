@@ -125,6 +125,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return [0, 0];
             }
 
+            public function getDbNum(): int
+            {
+                return 0;
+            }
+
             public function isConnected(): bool
             {
                 return true;
@@ -194,6 +199,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function getTransferredBytes(): array
             {
                 return [0, 0];
+            }
+
+            public function getDbNum(): int
+            {
+                return 0;
             }
 
             public function isConnected(): bool
@@ -326,6 +336,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return [0, 0];
             }
 
+            public function getDbNum(): int
+            {
+                return 0;
+            }
+
             public function isConnected(): bool
             {
                 return true;
@@ -393,6 +408,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function getTransferredBytes(): array
             {
                 return [0, 0];
+            }
+
+            public function getDbNum(): int
+            {
+                return 0;
             }
 
             public function isConnected(): bool
@@ -497,6 +517,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
                 return [0, 0];
             }
 
+            public function getDbNum(): int
+            {
+                return 0;
+            }
+
             public function isConnected(): bool
             {
                 return true;
@@ -592,6 +617,11 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             public function getTransferredBytes(): array
             {
                 return [0, 0];
+            }
+
+            public function getDbNum(): int
+            {
+                return 0;
             }
 
             public function isConnected(): bool

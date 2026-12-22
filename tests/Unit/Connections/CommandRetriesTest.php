@@ -249,6 +249,7 @@ final class CommandRetriesTest extends TestCase
                     'gettransferredbytes' => [$this->sent, 0],
                     'getoption' => 2.0,
                     'getmode' => Redis::ATOMIC,
+                    'getdbnum' => 0,
                     default => null,
                 };
             }

@@ -57,7 +57,7 @@ final class LosingClient
      */
     private const array LOCAL = [
         'getoption', 'setoption', 'close', 'getlasterror', 'clearlasterror', 'isconnected', 'getmode', 'gettransferredbytes',
-        'gethost', 'getport',
+        'gethost', 'getport', 'getdbnum',
     ];
 
     /**
@@ -91,6 +91,11 @@ final class LosingClient
      * phpredis's mode: Redis::ATOMIC, MULTI or PIPELINE.
      */
     public int $mode = Redis::ATOMIC;
+
+    /**
+     * The database it is on, as select() has set it.
+     */
+    private int $database = 0;
 
     /**
      * How many transactions are open inside the pipeline.
@@ -251,6 +256,7 @@ final class LosingClient
             'gettransferredbytes' => [$this->bytesSent, $this->bytesReceived],
             'gethost' => '10.0.0.9',
             'getport' => 6379,
+            'getdbnum' => $this->connected ? $this->database : false,
             default => true,
         };
     }
@@ -326,6 +332,10 @@ final class LosingClient
      */
     private function answer(string $method, array $arguments): mixed
     {
+        if ($method === 'select' && is_int($arguments[0] ?? null)) {
+            $this->database = $arguments[0];
+        }
+
         return match ($method) {
             'ping' => $arguments[0] ?? true,
             'blpop', 'brpop', 'scan', 'zscan', 'hscan', 'sscan', 'mget', 'hmget' => [],

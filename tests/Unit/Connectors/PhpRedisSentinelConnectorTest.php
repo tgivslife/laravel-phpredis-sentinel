@@ -65,6 +65,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
      * @param  array<string, int>  $buildMs  host => how far building its client moves the clock.
      * @param  array<string, int>  $commandMs  auth, select, client or info => how far each call moves the clock.
      * @param  list<string>  $wrongPasswordHosts  Hosts that refuse the password.
+     * @param  int  $databases  How many databases every data node has.
      */
     private function connector(
         array $sentinels,
@@ -76,6 +77,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         array $buildMs = [],
         array $commandMs = [],
         array $wrongPasswordHosts = [],
+        int $databases = 16,
     ): PhpRedisSentinelConnector {
         $sentinelClient = function (string $host, int $port, array $config) use ($sentinels): RedisSentinel {
             $this->discoveries++;
@@ -96,7 +98,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         };
 
         $dataClient = function (array $config) use (
-            $deadMasters, $replicaHosts, $deadConnectMs, $noInfoHosts, $infoErrorHosts, $buildMs, $commandMs, $wrongPasswordHosts,
+            $deadMasters, $replicaHosts, $deadConnectMs, $noInfoHosts, $infoErrorHosts, $buildMs, $commandMs, $wrongPasswordHosts, $databases,
         ): Redis {
             $this->clientHosts[] = "{$config['host']}:{$config['port']}";
             $this->clientConfigs[] = $config;
@@ -119,7 +121,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                 default => 'master',
             };
 
-            return $this->clients[] = new class($role, $this->clock, $commandMs) extends Redis
+            return $this->clients[] = new class($role, $this->clock, $commandMs, $databases) extends Redis
             {
                 /** @var list<float> Every value OPT_READ_TIMEOUT was set to, in order. */
                 public array $readTimeouts = [];
@@ -136,6 +138,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                     private readonly ?string $role,
                     private readonly FakeClock $clock,
                     private readonly array $commandMs,
+                    private readonly int $databases,
                 ) {}
 
                 public function auth(mixed $credentials): Redis|bool
@@ -149,7 +152,12 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                 {
                     $this->sent('select', $db);
 
-                    return true;
+                    return $db < $this->databases;
+                }
+
+                public function getLastError(): ?string
+                {
+                    return 'ERR DB index is out of range';
                 }
 
                 public function client(string $opt, mixed ...$args): mixed
@@ -787,6 +795,58 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             ->connect($this->config('s1:26379', $settings), []);
 
         $this->assertSame($calls, $this->clients[0]->calls);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, int|null, list<list<mixed>>}>
+     */
+    public static function selectedDatabases(): array
+    {
+        return [
+            // the settings, the database the old client was on, the new client's calls
+            'none known' => [['database' => 2], null, [['select', 2]]],
+            'the configured one' => [['database' => 2], 2, [['select', 2]]],
+            'another' => [['database' => 2], 3, [['select', 3]]],
+            'back on 0' => [['database' => 2], 0, [['select', 0]]],
+            'none configured' => [[], 3, [['select', 3]]],
+            'none configured, and none selected' => [[], 0, []],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     * @param  list<list<mixed>>  $calls
+     */
+    #[DataProvider('selectedDatabases')]
+    public function test_a_client_that_replaces_another_goes_on_in_its_database(array $settings, ?int $selected, array $calls): void
+    {
+        $connection = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+            ->connect($this->config('s1:26379', $settings), []);
+        $rediscover = (new ReflectionProperty($connection, 'rediscover'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $rediscover);
+
+        $rediscover(true, null, null, $selected);
+
+        $this->assertSame([...$calls, ['info', 'replication']], $this->clients[1]->calls);
+    }
+
+    /**
+     * A refusal of the configured database is ignored when the connection opens, as under Laravel. Here it would let
+     * the next write into database 0.
+     */
+    public function test_a_node_that_refuses_the_database_the_connection_was_on_is_not_used(): void
+    {
+        $connection = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']], databases: 2)
+            ->connect($this->config('s1:26379', ['database' => 5]), []);
+        $rediscover = (new ReflectionProperty($connection, 'rediscover'))->getValue($connection);
+        $this->assertInstanceOf(Closure::class, $rediscover);
+
+        $this->expectException(SentinelDiscoveryException::class);
+        $this->expectExceptionMessage(
+            'The node [10.0.0.9:6380] refused database 3, which the connection was on: ERR DB index is out of range'
+        );
+
+        $rediscover(true, null, null, 3);
     }
 
     public function test_connection_options_override_the_global_ones_and_prefix_joins_them(): void

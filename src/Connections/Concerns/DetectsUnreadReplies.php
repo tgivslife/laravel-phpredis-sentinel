@@ -99,6 +99,11 @@ trait DetectsUnreadReplies
             return;
         }
 
+        // Closed, it no longer tells.
+        if ($client === $this->client) {
+            $this->noteDatabase();
+        }
+
         static::bestEffort(fn () => $client->close());
 
         if (! $retried && $this->named && $client === $this->client) {
