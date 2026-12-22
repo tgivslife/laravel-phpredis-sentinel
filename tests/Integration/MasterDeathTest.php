@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 
+use Closure;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
@@ -50,6 +51,47 @@ final class MasterDeathTest extends IntegrationTestCase
         $this->assertTrue($connection->set('after', 'cold'));
         $this->assertLessThan(self::DEADLINE_MS / 1000, $seconds);
         $this->assertNotSame([], $this->logger->warnings(), 'recovered by retrying, not by chance');
+    }
+
+    /**
+     * A subscription has no deadline: its attempts have to last until the sentinels have named a new master, which the
+     * three it has by default do not.
+     */
+    public function test_a_held_subscriber_with_enough_retries_goes_on_on_the_new_master(): void
+    {
+        $child = $this->fork(function (Closure $progress): array {
+            $connection = $this->sentinelConnection(self::SETTINGS);
+            $received = [];
+
+            $connection->subscribe('news', static function (string $message) use ($connection, $progress, &$received): void {
+                $received[] = $message;
+                $progress("received {$message}");
+
+                if ($message === 'after') {
+                    $connection->unsubscribe('news');
+                }
+            });
+
+            return ['received' => $received, 'port' => $connection->client()->getPort(), 'warnings' => $this->logger->warnings()];
+        });
+        Servers::waitUntil(static fn (): bool => Servers::subscribers(Servers::MASTER, 'news') > 0, 5, 'the subscription');
+        Servers::node(Servers::MASTER)->publish('news', 'before');
+        $child->waitFor('received before', 5);
+
+        Servers::kill(Servers::MASTER);
+        Servers::waitUntil(
+            static fn (): bool => in_array(Servers::namedMaster(), Servers::REPLICAS, true),
+            self::RECOVERY_SECONDS,
+            'a new master',
+        );
+        $master = Servers::namedMaster();
+        Servers::waitUntil(static fn (): bool => Servers::subscribers($master, 'news') > 0, 5, "a subscriber on {$master}");
+        Servers::node($master)->publish('news', 'after');
+        $result = $child->result(5);
+
+        $this->assertSame(['before', 'after'], $result['received']);
+        $this->assertSame($master, $result['port']);
+        $this->assertGreaterThan(3, count($result['warnings']), 'more retries than the default');
     }
 
     /**

@@ -200,7 +200,7 @@ A numeric string as the timeout counts only where phpredis takes one: `brpoplpus
 
 ## Subscriptions
 
-A subscription goes on through a failover until its callback ends it. It waits for a message for `sentinel_subscription_timeout` rather than for the read timeout, or an idle subscriber would fail every few seconds.
+A subscription goes on through a failover, as long as its retries last until the sentinels have named a new master, and until its callback ends it. It waits for a message for `sentinel_subscription_timeout` rather than for the read timeout, or an idle subscriber would fail every few seconds.
 
 **When no message comes in that time,** it checks the master and subscribes again. Without a limit, it would never notice a master that is gone without having closed the connection. phpredis closes the client when a read times out, so messages can be missed until it has subscribed again.
 
