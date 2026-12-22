@@ -106,6 +106,7 @@ Set these on the connection itself, not in `options`.
 | `sentinel_username`, `sentinel_password` | none | Credentials for the sentinels. The password can be used alone. |
 | `sentinel_timeout` | `0.5` | How long to wait for a sentinel to connect, and again to answer, in seconds. |
 | `sentinel_check_interval` | `1000` | How often an open connection asks whether the master has moved, in milliseconds. `0` turns the check off. |
+| `sentinel_subscription_timeout` | `60` | How long a subscription waits for a message before it checks the master and subscribes again, in seconds. |
 | `sentinel_scheme`, `sentinel_context` | none | TLS to the sentinels: see [TLS](#tls). |
 | `retry_attempts` | `3` | How many times a failed operation is retried. |
 | `retry_delay` | `500` | The wait before each retry, in milliseconds. |
@@ -230,7 +231,9 @@ Set `command_retries` to send these writes again too, as with Laravel's own conn
 
 ## Subscriptions
 
-A subscription carries on after a failover. Messages published while it reconnects are missed, as Redis doesn't keep them.
+A subscription carries on after a failover, as long as its retries last until the sentinels have named a new master. In a planned failover they do. After a crash the default ones usually run out, and the subscription ends with a `SentinelFailoverException`: use [patient settings](#riding-out-a-crash), or a supervisor that starts it again. A subscription has no deadline, so `retry_attempts` times `retry_delay` has to be longer than the sentinels need.
+
+Messages published while it reconnects are missed, as Redis doesn't keep them. It also reconnects, within a few milliseconds, whenever no message has come for `sentinel_subscription_timeout`. That is how it notices a master that is gone without having closed the connection.
 
 To end one, call `unsubscribe()` or `punsubscribe()` on the connection, never on `client()`, where phpredis can hang:
 

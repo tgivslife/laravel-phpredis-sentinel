@@ -24,6 +24,8 @@ readonly class SentinelConfiguration
      * @param  array<array-key, mixed>  $clientConfig  What a client of the master is built from, without its address.
      * @param  float  $timeout  The master's connect timeout, in seconds.
      * @param  float  $readTimeout  The master's read timeout, in seconds.
+     * @param  float  $subscriptionTimeout  How long a subscription waits for a message before it checks the master, in
+     *                                      seconds.
      */
     public function __construct(
         public array $config,
@@ -35,5 +37,6 @@ readonly class SentinelConfiguration
         public array $clientConfig,
         public float $timeout,
         public float $readTimeout,
+        public float $subscriptionTimeout,
     ) {}
 }

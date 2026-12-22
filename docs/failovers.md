@@ -75,6 +75,9 @@ PHP 8.4.0 to 8.4.26 and 8.5.0 to 8.5.11 can drop a signal that arrives while a b
 - **Blocking pops** wait for as long as you ask, also when that is longer than `read_timeout` and `retry_deadline`.
 - **`XREAD` and `XREADGROUP`** don't get that treatment: keep their `BLOCK` shorter than `read_timeout`.
 - **Subscriptions** have no time limit. `retry_attempts` counts for each failover separately.
+- **A master can be gone without closing its connections,** after a power loss or a network split, or when it hangs. A subscription hears nothing then, as on a quiet channel. So after `sentinel_subscription_timeout` without a message, 60 seconds by default, it checks the master and subscribes again. Messages published on a new master before that are missed.
+- **The check can come before the election is over.** The subscription then needs [patient settings](../README.md#riding-out-a-crash), as after a crash. In tests with `down-after-milliseconds 30000`, 7 of 24 quiet subscriptions with the default settings ended with an error, and none with patient ones.
+- **On a master that is well,** subscribing again took 1 to 2 ms, and a message published in that time is missed. A slow network makes it longer, and so does a sentinel that hangs, by up to `sentinel_timeout`. It only happens on a channel that was quiet for the whole timeout, and a longer one makes it rarer.
 - **In a planned failover,** a subscription, or a pop that is waiting, stays with the old master until that closes the connection, after about 11 seconds. Messages published on the new master before that are missed.
 
 ## Scans

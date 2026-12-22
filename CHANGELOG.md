@@ -10,6 +10,7 @@ The first version, for PHP 8.3 to 8.5, Laravel 13.46 and later, and phpredis 6.3
 - Commands, scans, transactions, pipelines, blocking pops and subscriptions find the new master after a failover and carry on, within a limited number of retries and a deadline.
 - An open connection asks the sentinels every second whether the master has moved, so a planned failover loses fewer writes.
 - A database chosen with `select()` is kept after a retry or a failover.
+- A subscription that gets no message for `sentinel_subscription_timeout`, 60 seconds by default, checks the master and subscribes again, so it notices one that is gone without closing the connection.
 - A write that may have run is raised as an error rather than sent again, unless `command_retries` allows it.
 - TLS and credentials for the sentinels, separate from those for the data nodes.
 - Misspelled and misplaced settings are refused.

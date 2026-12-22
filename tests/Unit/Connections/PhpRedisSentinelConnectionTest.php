@@ -676,21 +676,21 @@ final class PhpRedisSentinelConnectionTest extends TestCase
         }
     }
 
-    public function test_a_subscription_runs_with_the_read_timeout_lifted_and_puts_it_back(): void
+    public function test_a_subscription_runs_with_a_read_timeout_of_its_own_and_puts_the_other_back(): void
     {
-        // Under the bounded read timeout an idle subscriber would hit a failover-class read error every few seconds.
+        // Under the ordinary read timeout an idle subscriber would hit a failover-class read error every few seconds.
         $client = $this->subscriberClient(failures: 0);
         $refreshes = [];
         $connection = $this->connection($client, null, $refreshes);
 
         $connection->subscribe(['events'], static fn () => null);
 
-        $this->assertSame([-1.0, 2.0], $client->readTimeouts, 'lifted for the subscription, restored after it');
+        $this->assertSame([60.0, 2.0], $client->readTimeouts, 'raised for the subscription, restored after it');
     }
 
     public function test_the_read_timeout_is_restored_even_when_the_subscription_dies(): void
     {
-        // Left unbounded, the next ordinary command against a dying master would hang.
+        // Left as it was, the next ordinary command against a dying master would hang for a minute.
         $client = $this->subscriberClient(failures: PHP_INT_MAX);
         $refreshes = [];
         $connection = $this->connection($client, null, $refreshes, attempts: 1);
@@ -699,13 +699,13 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             $connection->subscribe(['events'], static fn () => null);
             $this->fail('Expected the subscription to give up.');
         } catch (SentinelFailoverException) {
-            $this->assertSame([-1.0, 2.0, -1.0, 2.0], $client->readTimeouts);
+            $this->assertSame([60.0, 2.0, 60.0, 2.0], $client->readTimeouts);
         }
     }
 
     /**
-     * A message handler that uses the connection can replace its client mid-subscription; the lifted read timeout
-     * still goes back on the subscriber it was lifted on, and the replacement keeps its own.
+     * A message handler that uses the connection can replace its client mid-subscription; the raised read timeout
+     * still goes back on the subscriber it was raised on, and the replacement keeps its own.
      */
     public function test_a_read_timeout_is_restored_on_the_client_it_was_changed_on_when_the_client_is_replaced(): void
     {
@@ -720,7 +720,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
         });
 
         $this->assertSame($replacement, $connection->client());
-        $this->assertSame([-1.0, 2.0], $subscriber->readTimeouts, 'lifted and restored on the subscriber itself');
+        $this->assertSame([60.0, 2.0], $subscriber->readTimeouts, 'raised and restored on the subscriber itself');
         $this->assertSame([], $replacement->readTimeouts, 'the replacement keeps its own read timeout');
     }
 
@@ -733,7 +733,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
         $connection->psubscribe(['events.*'], static fn () => null);
 
         $this->assertSame(2, $client->subscribes);
-        $this->assertSame([-1.0, 2.0, -1.0, 2.0], $client->readTimeouts);
+        $this->assertSame([60.0, 2.0, 60.0, 2.0], $client->readTimeouts);
     }
 
     public function test_retries_after_a_retryable_failure_with_forced_rediscovery(): void

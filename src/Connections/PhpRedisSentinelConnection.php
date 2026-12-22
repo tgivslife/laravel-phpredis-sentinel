@@ -158,6 +158,8 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  (Closure(Redis, ?int): Redis)|null  $follow  Hands back the client in use, or one of the new master, on
      *                                                      the given database, if the master has moved; null to find
      *                                                      out only from a failure.
+     * @param  float  $subscriptionTimeout  How long a subscription waits for a message before it checks the master, in
+     *                                      seconds.
      */
     public function __construct(
         $client,
@@ -167,6 +169,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         protected readonly LoggerInterface $logger,
         protected readonly bool $named = false,
         protected readonly ?Closure $follow = null,
+        protected readonly float $subscriptionTimeout = ConnectionSettings::DEFAULT_SUBSCRIPTION_TIMEOUT,
     ) {
         parent::__construct($client, $connector, $config);
 
@@ -740,6 +743,11 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     protected static function leave($client): void
     {
+        // Closed, it has no WATCH left to lose, and phpredis would reconnect it, to a node that may be gone.
+        if (! $client->isConnected()) {
+            return;
+        }
+
         try {
             $client->setOption(Redis::OPT_READ_TIMEOUT, static::LEAVING_SECONDS);
             $client->rawCommand('QUIT');

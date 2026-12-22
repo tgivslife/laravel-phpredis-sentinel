@@ -26,6 +26,12 @@ class ConnectionSettings
     protected const float DEFAULT_DATA_NODE_TIMEOUT = 2.0;
 
     /**
+     * How long a subscription waits for a message before it checks the master, in seconds, when
+     * `sentinel_subscription_timeout` is not set.
+     */
+    public const float DEFAULT_SUBSCRIPTION_TIMEOUT = 60.0;
+
+    /**
      * The Sentinel settings, read on a Sentinel connection itself with the exact case.
      *
      * @var non-empty-list<string>
@@ -37,6 +43,7 @@ class ConnectionSettings
         'sentinel_password',
         'sentinel_timeout',
         'sentinel_check_interval',
+        'sentinel_subscription_timeout',
         'sentinel_scheme',
         'sentinel_context',
     ];
@@ -78,6 +85,20 @@ class ConnectionSettings
     public static function dataNodeTimeout(array $config, string $key): float
     {
         return static::positiveSeconds($config, $key, static::DEFAULT_DATA_NODE_TIMEOUT);
+    }
+
+    /**
+     * The `sentinel_subscription_timeout` setting, or its 60 s default when it is not set.
+     *
+     * Only a positive number is accepted: without a limit, a subscription would never notice a master that is gone.
+     *
+     * @param  array<array-key, mixed>  $config
+     *
+     * @throws SentinelConfigurationException When the setting is not a positive number.
+     */
+    public static function subscriptionTimeout(array $config): float
+    {
+        return static::positiveSeconds($config, 'sentinel_subscription_timeout', static::DEFAULT_SUBSCRIPTION_TIMEOUT);
     }
 
     /**
@@ -377,13 +398,13 @@ class ConnectionSettings
         $seconds = is_numeric($value) ? (float) $value : null;
 
         if ($seconds === null || ! is_finite($seconds) || $seconds <= 0) {
-            // -1 is the usual phpredis setting for a subscriber; subscriptions here lift the read timeout themselves.
+            // -1 is the usual phpredis setting for a subscriber; subscriptions here have a timeout of their own.
             throw new SentinelConfigurationException(sprintf(
                 '%s must be a positive number of seconds, %s given%s',
                 $key,
                 static::describe($value),
                 $key === 'read_timeout' && $seconds !== null && $seconds < 0
-                    ? '; subscribe() and psubscribe() already wait without a limit.'
+                    ? '; subscribe() and psubscribe() already go on when no message comes.'
                     : '.',
             ));
         }

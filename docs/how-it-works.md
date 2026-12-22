@@ -200,7 +200,15 @@ A numeric string as the timeout counts only where phpredis takes one: `brpoplpus
 
 ## Subscriptions
 
-A subscription runs without a read timeout, or an idle subscriber would fail every few seconds. It goes on through a failover until its callback ends it.
+A subscription goes on through a failover until its callback ends it. It waits for a message for `sentinel_subscription_timeout` rather than for the read timeout, or an idle subscriber would fail every few seconds.
+
+**When no message comes in that time,** it checks the master and subscribes again. Without a limit, it would never notice a master that is gone without having closed the connection. phpredis closes the client when a read times out, so messages can be missed until it has subscribed again.
+
+- **It is not a failure.** Nothing is logged, and the retries are counted anew. phpredis words it like a connection that the server closed, so the time since the last message tells them apart.
+- **A signal starts the wait over,** so a process that gets them more often than the timeout never checks.
+- **A master that hangs fails here.** Unsubscribing from the channels left behind takes a reply under the ordinary read timeout, and so does the role check of a new client.
+- **The check of the master comes first,** if it is due. A connection without that check is rebuilt, as its old address may be a replica's by now. So is one with a name, which phpredis would reconnect without it.
+- **There is no way around the gap.** The sentinels publish to `__sentinel__:hello` on every node every two seconds, which would tell a quiet master from a dead one. But Redis advises to keep all other users away from that channel. TCP keepalive doesn't notice a server that hangs, and phpredis can only turn it on: the kernel then waits two hours by default.
 
 **Ending one.** Call `unsubscribe()` or `punsubscribe()` on the connection, not on `client()`. phpredis takes whatever comes next for the reply to `UNSUBSCRIBE`. With messages on their way, it may go on waiting for a channel that has ended, or leave replies for the next command. So the connection sends the server nothing: the messages of a channel that was left are dropped, and after the last one the client is closed. A command that the callback runs after that gets a new socket, or a new client if the connection has a name.
 

@@ -305,6 +305,9 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             'sentinel_check_interval in seconds' => [
                 ['sentinel_check_interval' => 0.5], 'sentinel_check_interval must be a whole number of milliseconds, 0 or more, 0.5 given.',
             ],
+            'sentinel_subscription_timeout without a limit' => [
+                ['sentinel_subscription_timeout' => -1], 'sentinel_subscription_timeout must be a positive number of seconds, -1 given.',
+            ],
             'retry_delay in seconds' => [['retry_delay' => 0.5], 'retry_delay must be a whole number of milliseconds, 0 or more, 0.5 given.'],
             'database' => [['database' => []], 'database must be a number, array given.'],
             'password entry' => [['password' => [['ops']]], 'password must be a string, array given.'],
@@ -459,7 +462,8 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         } catch (SentinelConfigurationException $exception) {
             $this->assertSame(
                 "{$key} is not a Sentinel setting; the settings are sentinel_hosts, sentinel_service, sentinel_username,"
-                .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_scheme and sentinel_context.',
+                .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_subscription_timeout, sentinel_scheme'
+                .' and sentinel_context.',
                 $exception->getMessage(),
             );
             $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
@@ -1263,6 +1267,16 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $this->assertNull((new ReflectionProperty($never, 'follow'))->getValue($never));
     }
 
+    public function test_a_connection_gets_its_subscription_timeout(): void
+    {
+        $connector = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6379']]);
+        $timeout = static fn (array $settings): mixed => (new ReflectionProperty(PhpRedisSentinelConnection::class, 'subscriptionTimeout'))
+            ->getValue($connector->connect($settings, []));
+
+        $this->assertSame(60.0, $timeout($this->config('s1:26379')));
+        $this->assertSame(15.0, $timeout($this->config('s1:26379', ['sentinel_subscription_timeout' => 15])));
+    }
+
     /**
      * A check may take one `sentinel_timeout` in all, so connections that differ in it do not share one: the first
      * opened would decide how long the others wait.
@@ -1787,7 +1801,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         return [
             'zero' => [['timeout' => 0], [], 'timeout must be a positive number of seconds, 0 given.'],
             'zero read timeout' => [['read_timeout' => 0.0], [], 'read_timeout must be a positive number of seconds, 0.0 given.'],
-            'negative, the usual phpredis setting for a subscriber' => [['read_timeout' => -1], [], 'read_timeout must be a positive number of seconds, -1 given; subscribe() and psubscribe() already wait without a limit.'],
+            'negative, the usual phpredis setting for a subscriber' => [['read_timeout' => -1], [], 'read_timeout must be a positive number of seconds, -1 given; subscribe() and psubscribe() already go on when no message comes.'],
             'not a number' => [['timeout' => 'abc'], [], "timeout must be a positive number of seconds, 'abc' given."],
             'empty, as a blank env()' => [['read_timeout' => ''], [], "read_timeout must be a positive number of seconds, '' given."],
             'boolean' => [['timeout' => true], [], 'timeout must be a positive number of seconds, true given.'],

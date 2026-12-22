@@ -32,6 +32,12 @@ final class ConnectionSettingsTest extends TestCase
         $this->assertSame(0.25, ConnectionSettings::sentinelTimeout(['sentinel_timeout' => '0.25']));
     }
 
+    public function test_the_subscription_timeout_defaults_to_a_minute(): void
+    {
+        $this->assertSame(60.0, ConnectionSettings::subscriptionTimeout([]));
+        $this->assertSame(15.0, ConnectionSettings::subscriptionTimeout(['sentinel_subscription_timeout' => '15']));
+    }
+
     public function test_scalars_are_cast_as_php_casts_them(): void
     {
         $this->assertSame('3', ConnectionSettings::string(['sentinel_service' => 3], 'sentinel_service', 'mymaster'));
@@ -76,6 +82,7 @@ final class ConnectionSettingsTest extends TestCase
             'whole number' => [static fn (): int => ConnectionSettings::wholeNumber(['retry_delay' => [500]], 'retry_delay', 500, 'milliseconds'), 'retry_delay must be a whole number of milliseconds, 0 or more, array given.'],
             'data-node timeout' => [static fn (): float => ConnectionSettings::dataNodeTimeout(['read_timeout' => new stdClass], 'read_timeout'), 'read_timeout must be a positive number of seconds, stdClass given.'],
             'sentinel timeout' => [static fn (): float => ConnectionSettings::sentinelTimeout(['sentinel_timeout' => [1]]), 'sentinel_timeout must be a positive number of seconds, array given.'],
+            'subscription timeout' => [static fn (): float => ConnectionSettings::subscriptionTimeout(['sentinel_subscription_timeout' => [60]]), 'sentinel_subscription_timeout must be a positive number of seconds, array given.'],
             'sentinel username' => [static fn (): string => ConnectionSettings::sentinelUsername(['sentinel_username' => ['ops']]), 'sentinel_username must be a string, array given.'],
             'host list' => [static fn (): string|array => ConnectionSettings::hostList(['sentinel_hosts' => 5]), 'sentinel_hosts must be a string or a list, int given.'],
             'host list entry' => [static fn (): string|array => ConnectionSettings::hostList(['sentinel_hosts' => [['s1']]]), 'sentinel_hosts entries must be strings, array given.'],
@@ -131,7 +138,8 @@ final class ConnectionSettingsTest extends TestCase
 
         $this->expectExceptionObject(new SentinelConfigurationException(
             'sentinel_hots is not a Sentinel setting; the settings are sentinel_hosts, sentinel_service, sentinel_username,'
-            .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_scheme and sentinel_context.'
+            .' sentinel_password, sentinel_timeout, sentinel_check_interval, sentinel_subscription_timeout, sentinel_scheme'
+            .' and sentinel_context.'
         ));
 
         ConnectionSettings::ensureSentinelKeysAreKnown(['sentinel_hots' => 's1']);

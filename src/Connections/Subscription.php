@@ -24,6 +24,11 @@ class Subscription
     protected array $left = [];
 
     /**
+     * When it began to wait for a message, in nanoseconds: on the client, or since the last one was dealt with.
+     */
+    protected int $waitingSince = 0;
+
+    /**
      * @param  Redis  $client  The client it runs on; untyped, as Laravel's `$client` property is.
      * @param  array<array-key, string>  $channels
      * @param  bool  $patterns  Whether the channels are patterns, for psubscribe().
@@ -43,12 +48,15 @@ class Subscription
     public function run($client, Closure $handler): void
     {
         $this->client = $client;
+        $this->waitingSince = hrtime(true);
 
         if ($this->patterns) {
             $client->psubscribe($this->remaining(), function ($redis, string $pattern, string $channel, mixed $message) use ($handler): void {
                 if (! $this->hasLeft($pattern)) {
                     $handler($message, $channel);
                 }
+
+                $this->waitingSince = hrtime(true);
             });
 
             return;
@@ -58,6 +66,8 @@ class Subscription
             if (! $this->hasLeft($channel)) {
                 $handler($message, $channel);
             }
+
+            $this->waitingSince = hrtime(true);
         });
     }
 
@@ -79,6 +89,14 @@ class Subscription
     public function ended(): bool
     {
         return $this->remaining() === [];
+    }
+
+    /**
+     * Whether it has waited that many seconds for a message; phpredis cuts its wait to whole milliseconds.
+     */
+    public function hasWaited(float $seconds): bool
+    {
+        return hrtime(true) - $this->waitingSince >= ($seconds * 1000 - 1) * 1_000_000;
     }
 
     /**

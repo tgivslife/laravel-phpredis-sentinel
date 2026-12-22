@@ -82,6 +82,9 @@ trait ManagesSubscriptions
     /**
      * Run a subscription through the retry loop until it ends, and raise what its callback throws.
      *
+     * One that got no message for a while starts over, which checks the master. That is not a failure: it logs nothing,
+     * and the retries are counted anew.
+     *
      * @param  Closure  $callback  Takes a message and its channel.
      *
      * @throws RedisException When Redis refuses the subscription.
@@ -90,27 +93,31 @@ trait ManagesSubscriptions
     {
         $outer = $this->subscription;
 
-        $this->retryOnFailure(function () use ($subscription, $callback, $outer): void {
-            $this->subscription = $subscription;
+        do {
+            $ended = $this->retryOnFailure(function () use ($subscription, $callback, $outer): bool {
+                $this->subscription = $subscription;
 
-            try {
-                $this->receiveMessages($subscription, $callback);
-            } finally {
-                $this->subscription = $outer;
-            }
-        }, policy: $this->retryPolicy->forBlockingOperations(), repeatable: true);
+                try {
+                    return $this->receiveMessages($subscription, $callback);
+                } finally {
+                    $this->subscription = $outer;
+                }
+            }, policy: $this->retryPolicy->forBlockingOperations(), repeatable: true);
+        } while (! $ended);
     }
 
     /**
-     * Subscribe the client, and run the callback for each message until the subscription ends.
+     * Subscribe the client, and run the callback for each message until the subscription ends; returns false if it only
+     * got no message for the subscription timeout, and is to start over.
      *
      * phpredis would read on after a callback that throws, or that has left every channel, so the client is closed,
      * which ends the subscription at once.
      *
      * @throws Throwable When the subscription fails, or its callback throws.
      */
-    protected function receiveMessages(Subscription $subscription, Closure $callback): void
+    protected function receiveMessages(Subscription $subscription, Closure $callback): bool
     {
+        // Under the ordinary read timeout, so that a master that hangs fails here, and is not taken for a quiet one.
         $this->unfinished?->clear();
         $this->unfinished = null;
 
@@ -136,12 +143,20 @@ trait ManagesSubscriptions
         };
 
         try {
-            $this->withoutReadTimeout(fn () => $subscription->run($client, $handler));
+            $this->withReadTimeout($this->subscriptionTimeout, fn () => $subscription->run($client, $handler));
         } catch (Throwable $exception) {
             $this->leaveUnfinished($subscription);
 
             if ($failure === null && $subscription->ended()) {
-                return;
+                return true;
+            }
+
+            // phpredis words this like a connection the server closed, so the time tells them apart.
+            if ($failure === null && ! $client->isConnected() && $subscription->hasWaited($this->subscriptionTimeout)) {
+                // It has closed the client, and would reconnect it without a name, and without asking the sentinels.
+                $this->clientIsStale = $this->clientIsStale || $this->named || $this->follow === null;
+
+                return false;
             }
 
             throw $failure ?? $exception;
@@ -153,6 +168,8 @@ trait ManagesSubscriptions
         }
 
         $this->checkHowItEnded($subscription, $client, $handled);
+
+        return true;
     }
 
     /**
@@ -215,15 +232,5 @@ trait ManagesSubscriptions
         if ($subscription->client === $this->client) {
             $this->unfinished ??= $subscription;
         }
-    }
-
-    /**
-     * Run a subscription with the read timeout lifted, restored afterward.
-     *
-     * An idle subscriber would otherwise hit the read timeout every few seconds with a failover-class read error.
-     */
-    protected function withoutReadTimeout(Closure $callback): mixed
-    {
-        return $this->withReadTimeout(-1.0, $callback);
     }
 }

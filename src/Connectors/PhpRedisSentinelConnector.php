@@ -131,6 +131,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
             $this->logger,
             named: ! empty($settings->clientConfig['name']),
             follow: $check === null ? null : $this->follower($settings, $check),
+            subscriptionTimeout: $settings->subscriptionTimeout,
         );
     }
 
@@ -170,6 +171,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $hosts = $this->sentinelClients->parseHosts(ConnectionSettings::hostList($config));
         $sentinelTimeout = ConnectionSettings::sentinelTimeout($config);
         $checkInterval = ConnectionSettings::wholeNumber($config, 'sentinel_check_interval', 1000, 'milliseconds');
+        $subscriptionTimeout = ConnectionSettings::subscriptionTimeout($config);
         $cacheKey = MasterResolver::cacheKey($service, $hosts, $config);
 
         $clientConfig = array_merge(static::withoutDiscoveryKeys($config), $options, $formattedOptions);
@@ -181,6 +183,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
 
         return new SentinelConfiguration(
             $config, $service, $hosts, $sentinelTimeout, $checkInterval, $cacheKey, $clientConfig, $timeout, $readTimeout,
+            $subscriptionTimeout,
         );
     }
 
