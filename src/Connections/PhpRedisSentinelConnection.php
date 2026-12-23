@@ -203,6 +203,18 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * {@inheritdoc}
      *
+     * Sends the script itself, with one EVAL. Laravel's SCRIPT LOAD and EVALSHA can reach two different masters, and
+     * one that was never given the script answers false, without running it.
+     */
+    #[\Override]
+    public function evalsha($script, $numkeys, ...$arguments)
+    {
+        return $this->eval($script, $numkeys, ...$arguments);
+    }
+
+    /**
+     * {@inheritdoc}
+     *
      * @param  array<string, mixed>  $options
      */
     #[\Override]

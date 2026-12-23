@@ -53,6 +53,7 @@ final class RefusedForReplicasTest extends TestCase
         // the operation, the call that is refused
         yield 'a command' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->set('k', 'v'), 'set'];
         yield 'a script' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->eval('return 1', 0), 'eval'];
+        yield 'a script Laravel loads first' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->evalsha('return 1', 0), 'eval'];
         yield 'pipeline()' => [
             static fn (PhpRedisSentinelConnection $c): mixed => $c->pipeline(static function (object $pipeline): void {
                 $pipeline->set('k', 'v');

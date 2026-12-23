@@ -9,6 +9,7 @@ This page describes what your application sees while the master changes, and wha
 - [Blocking pops, streams and subscriptions](#blocking-pops-streams-and-subscriptions)
 - [Scans](#scans)
 - [Transactions, pipelines and WATCH](#transactions-pipelines-and-watch)
+- [Scripts](#scripts)
 - [Time limits](#time-limits)
 - [Persistent connections](#persistent-connections)
 - [Not supported](#not-supported)
@@ -94,6 +95,12 @@ A cursor only means something to the server that gave it. A scan page that is re
 - **A `WATCH`** is protected when you send it through the connection: nothing is retried until it has ended. One that you send on `client()` is only protected if the connection breaks, not if a reply times out.
 - **Let an error in a nested transaction through.** A transaction that fails inside a `pipeline()` discards the whole pipeline, as in Laravel. A callback that catches the error loses what it had queued before.
 - **`transaction()` can answer `false`** without an error if the master is demoted by hand, with `REPLICAOF`, between its commands and its `EXEC`. Plain Laravel does the same. In a failover run by the sentinels, the old master closes its connections instead, and the transaction is replayed.
+
+## Scripts
+
+`eval()` and `evalsha()` on the connection both take the script itself, and work after a failover too.
+
+An `EVALSHA` that you send with a hash of your own, in a pipeline for example, does not: Redis doesn't replicate the scripts that `SCRIPT LOAD` has loaded. The new master then answers `false`, and nothing has run. Load the script again, or use `eval()`.
 
 ## Time limits
 

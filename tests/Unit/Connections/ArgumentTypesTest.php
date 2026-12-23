@@ -31,6 +31,7 @@ final class ArgumentTypesTest extends TestCase
         yield 'an integer field' => ['hget', ['h', 7], ['h', '7']];
         yield "integer scores, as in Horizon's trimming of its jobs" => ['zremrangebyscore', ['z', 0, 5], ['z', '0', '5']];
         yield 'a string number of keys' => ['eval', ['return 1', '1', 'k'], ['return 1', ['k'], 1]];
+        yield 'a script for evalsha(), sent whole' => ['evalsha', ['return 1', '1', 'k', 'v'], ['return 1', ['k', 'v'], 1]];
         yield 'an integer key to a blocking pop' => ['blpop', [5, 1], ['5', 1]];
     }
 

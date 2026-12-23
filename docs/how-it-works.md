@@ -117,6 +117,8 @@ After a failover, Laravel's own recovery reconnects to the address it already ha
 
 The client is called from `ClientCall`, the one file without strict types. Laravel, Horizon and applications rely on PHP's conversions there: an integer passes for a key or a score, and a numeric string for a TTL.
 
+**`evalsha()` sends one `EVAL`.** Laravel's own takes the script itself too, loads it with `SCRIPT LOAD`, and then runs it by its hash. The master can change between the two, and Redis doesn't replicate loaded scripts. So the new master would answer `NOSCRIPT`, which phpredis turns into false, and the script would not have run. An ACL user needs the `EVAL` permission for it.
+
 An error that a listener of Laravel's command events raises is never retried, whatever its message. Taken for a failover, it would run a command again that the server has answered.
 
 ### What is sent again

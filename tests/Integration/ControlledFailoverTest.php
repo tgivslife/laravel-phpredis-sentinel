@@ -128,6 +128,7 @@ final class ControlledFailoverTest extends IntegrationTestCase
         $writes = [
             'a command' => static fn (PhpRedisSentinelConnection $c): mixed => $c->set('command', '1'),
             'a job pushed by a script' => static fn (PhpRedisSentinelConnection $c): mixed => $c->eval(LuaScripts::push(), 2, 'jobs', 'jobs:notify', 'job'),
+            'a script Laravel loads first' => static fn (PhpRedisSentinelConnection $c): mixed => $c->evalsha("return redis.call('set', KEYS[1], ARGV[1])", 1, 'loaded', '1'),
             'a pipeline' => static fn (PhpRedisSentinelConnection $c): mixed => $c->pipeline(static function (object $pipeline): void {
                 $pipeline->set('piped', '1');
             }),
@@ -163,13 +164,13 @@ final class ControlledFailoverTest extends IntegrationTestCase
             }
         }
 
-        // The script returns nothing, which phpredis answers with false.
-        $this->assertSame([true, false, [true], [true], ['popped', 'element']], array_values($results));
-        $this->assertSame(4, Servers::node($master)->exists('command', 'jobs', 'piped', 'queued'));
+        // The job's script returns nothing, which phpredis answers with false.
+        $this->assertSame([true, false, true, [true], [true], ['popped', 'element']], array_values($results));
+        $this->assertSame(5, Servers::node($master)->exists('command', 'jobs', 'loaded', 'piped', 'queued'));
         $this->assertSame(1, Servers::node($master)->lLen('jobs'), 'pushed once');
         $this->assertCount(count($writes), $this->logger->warnings(), implode("\n", $this->logger->warnings()));
 
-        foreach (['set', 'eval', 'pipeline', 'transaction', 'blpop'] as $i => $name) {
+        foreach (['set', 'eval', 'eval', 'pipeline', 'transaction', 'blpop'] as $i => $name) {
             $this->assertStringContainsString(", {$name} did not run, ", $this->logger->warnings()[$i]);
         }
 
