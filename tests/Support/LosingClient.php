@@ -149,6 +149,8 @@ final class LosingClient
      * @param  float  $readTimeout  The read timeout the client reports, in seconds.
      * @param  bool  $sent  Whether the call was sent before the connection was lost, so that the server may run it.
      * @param  int  $received  How many bytes of other replies came with an error reply.
+     * @param  RedisException|null  $discardRefusal  The error reply to every `discard()` of a transaction, which stays
+     *                                               open; null for none.
      */
     public function __construct(
         private ?Throwable $failure,
@@ -163,6 +165,7 @@ final class LosingClient
         private readonly float $readTimeout = 2.0,
         private readonly bool $sent = false,
         private readonly int $received = 0,
+        private readonly ?RedisException $discardRefusal = null,
     ) {}
 
     /**
@@ -198,6 +201,12 @@ final class LosingClient
             throw new ErrorException("Redis::{$method}(): ".($this->thrown
                 ? 'Send of 14 bytes failed with errno=32 Broken pipe'
                 : "SSL operation failed with code 1. OpenSSL Error messages:\nerror:0A00010F:SSL routines::bad length"));
+        }
+
+        if ($method === 'discard' && $this->mode === Redis::MULTI && $this->discardRefusal !== null) {
+            $this->lastError = $this->discardRefusal->getMessage();
+
+            return str_starts_with($this->lastError, 'ERR ') ? false : throw $this->discardRefusal;
         }
 
         // pipeline() and what it queues only reach the server with the EXEC that ends it.

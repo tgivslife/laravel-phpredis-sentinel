@@ -510,7 +510,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
 
         // Opened by hand, as transaction() has discarded its own. Left open, it would queue every later command.
         if ($exception instanceof RedisException && $client->getMode() === Redis::MULTI) {
-            static::bestEffort(fn () => $client->discard());
+            $this->discardOrClose($client);
             $this->watching = false;
         }
 

@@ -481,6 +481,90 @@ final class OpenedByHandTest extends TestCase
     }
 
     /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection): mixed, list<string>}>
+     */
+    public static function transactionsWithARefusedCommand(): iterable
+    {
+        yield 'opened by hand' => [static function (PhpRedisSentinelConnection $c): mixed {
+            $c->multi();
+
+            return $c->setex('k', 60, 'v');
+        }, ['multi', 'setex', 'discard']];
+        yield 'with a callback' => [
+            static fn (PhpRedisSentinelConnection $c): mixed => $c->transaction(static fn (object $multi): mixed => $multi->setex('k', 60, 'v')),
+            ['multi', 'setex', 'discard'],
+        ];
+    }
+
+    /**
+     * An ACL user may lack the permission for DISCARD too. The transaction then stays open on the server until its
+     * socket is closed. phpredis goes on expecting the replies to what was queued, so the client is not used again.
+     *
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $transaction
+     * @param  list<string>  $sent
+     */
+    #[DataProvider('transactionsWithARefusedCommand')]
+    public function test_a_refusal_whose_discard_is_refused_too_gives_up_on_the_client($transaction, array $sent): void
+    {
+        $client = new LosingClient(
+            $failure = new RedisException("NOPERM User app has no permissions to run the 'setex' command"), 'setex', errorReply: true,
+            discardRefusal: new RedisException("NOPERM User app has no permissions to run the 'discard' command"),
+        );
+        $connection = $this->connection($client, $replacement = new LosingClient(null));
+
+        $this->assertSame($failure, $this->thrownBy(fn () => $transaction($connection)), 'not that of the DISCARD');
+        $this->assertSame($sent, $client->sent());
+        $this->assertFalse($client->connected);
+        $this->assertSame([], $this->refreshes, 'not retried');
+
+        $this->assertTrue($connection->set('next', '1'), 'answered, not queued');
+        $this->assertSame([true], $this->refreshes, 'rebuilt on the way in');
+        $this->assertSame(['set'], $replacement->sent());
+        $this->assertSame($sent, $client->sent(), 'nothing more on the old client');
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * phpredis throws nothing for an error reply starting `ERR`, here for a DISCARD the server has renamed: the caller's
+     * own discard() answers false, with the transaction still open.
+     */
+    public function test_a_discard_by_hand_answered_with_false_gives_up_on_the_client(): void
+    {
+        $client = new LosingClient(null, discardRefusal: new RedisException("ERR unknown command 'DISCARD', with args beginning with: "));
+        $connection = $this->connection($client, $replacement = new LosingClient(null));
+
+        $connection->multi();
+        $connection->setex('k', 60, 'v');
+
+        $this->assertFalse($connection->discard());
+        $this->assertFalse($client->connected);
+
+        $this->assertTrue($connection->set('next', '1'), 'answered, not queued');
+        $this->assertSame([true], $this->refreshes, 'rebuilt on the way in');
+        $this->assertSame(['set'], $replacement->sent());
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * A refusal that is retried is rediscovered by the retry loop. When that fails, a second rebuild before the retry
+     * would raise its failure, here one that is not failover-class, in place of the retry.
+     */
+    public function test_a_retried_refusal_whose_discard_is_refused_too_is_rediscovered_once(): void
+    {
+        $client = new LosingClient(
+            new RedisException("READONLY You can't write against a read only replica."), 'setex', errorReply: true, replies: [true],
+            discardRefusal: new RedisException("NOPERM User app has no permissions to run the 'discard' command"),
+        );
+        $connection = $this->connection($client, new LosingClient(null), rediscoveryFailures: [
+            new RedisException('WRONGPASS invalid username-password pair or user is disabled.'),
+        ]);
+
+        $this->assertSame([true], $connection->transaction(static fn (object $multi): mixed => $multi->setex('k', 60, 'v')));
+        $this->assertSame([true], $this->refreshes, 'once');
+        $this->assertCount(1, $this->logger->warnings(), 'one retry');
+    }
+
+    /**
      * A WATCH opened by hand, with no transaction, is left in force by a refusal that is not failover-class: nothing
      * queues, and the caller may still end it.
      */

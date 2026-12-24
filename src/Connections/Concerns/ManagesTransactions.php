@@ -204,7 +204,7 @@ trait ManagesTransactions
             }
         } catch (Throwable $exception) {
             if ($opened->getMode() !== Redis::ATOMIC) {
-                static::discardOrClose($opened);
+                $this->discardOrClose($opened, retried: $this->retryPolicy->isRetryable($exception));
             } elseif ($sends) {
                 $this->giveUpOutOfStep($opened, retried: $this->retryPolicy->isRetryable($exception));
             }
@@ -277,7 +277,14 @@ trait ManagesTransactions
     protected function endTransaction(string $method, array $parameters): mixed
     {
         try {
-            return $this->runWithRetries($method, $parameters);
+            $result = $this->runWithRetries($method, $parameters);
+
+            // phpredis answers a refusal that starts with `ERR` with false, as for a DISCARD the server has renamed.
+            if ($this->client->getMode() === Redis::MULTI) {
+                $this->discardOrClose($this->client);
+            }
+
+            return $result;
         } finally {
             $this->watching = false;
         }
@@ -360,7 +367,7 @@ trait ManagesTransactions
         $mode = $client->getMode();
 
         if ($mode === Redis::MULTI) {
-            static::discardOrClose($client);
+            $this->discardOrClose($client);
         } else {
             // A pipeline's DISCARD only drops what it queued here; the server has seen none of it.
             if ($mode === Redis::PIPELINE) {
@@ -377,18 +384,25 @@ trait ManagesTransactions
     }
 
     /**
-     * Discard the transaction or pipeline open on a client, and close the client if that does not get through.
+     * Discard the transaction or pipeline open on a client, and give up on the client if that does not get through, or
+     * is refused.
      *
      * Left open, phpredis's destructor would send a DISCARD later, and fail in whatever the application runs by then.
+     * Closed and used again, its next transaction would wait for the replies to what was queued in this one.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
+     * @param  bool  $retried  Whether the retry loop takes the failure on, rediscovering first.
      */
-    protected static function discardOrClose($client): void
+    protected function discardOrClose($client, bool $retried = false): void
     {
         static::bestEffort(fn () => $client->discard());
 
         if ($client->getMode() !== Redis::ATOMIC) {
             static::bestEffort(fn () => $client->close());
+
+            if (! $retried && $client === $this->client) {
+                $this->clientIsStale = true;
+            }
         }
     }
 

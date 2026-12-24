@@ -243,6 +243,54 @@ final class TransactionRefusalTest extends IntegrationTestCase
     }
 
     /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection): mixed}>
+     */
+    public static function transactionsWithARefusedCommand(): iterable
+    {
+        yield 'opened by hand' => [static function (PhpRedisSentinelConnection $c): mixed {
+            $c->multi();
+            $c->set('one', '1');
+
+            return $c->incr('two');
+        }];
+        yield 'with a callback' => [static fn (PhpRedisSentinelConnection $c): mixed => $c->transaction(static function (object $multi): void {
+            $multi->set('one', '1');
+            $multi->incr('two');
+        })];
+    }
+
+    /**
+     * An ACL user may lack the permission for DISCARD too, which leaves the transaction open on the client. Closing
+     * the client would not be enough: phpredis would wait, in the next transaction, for the reply to the SET queued in
+     * this one, until the read timeout.
+     *
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $transaction
+     */
+    #[DataProvider('transactionsWithARefusedCommand')]
+    public function test_a_transaction_whose_discard_is_refused_too_leaves_the_next_commands_their_own_replies($transaction): void
+    {
+        $master = Servers::node(Servers::MASTER);
+
+        try {
+            $this->assertTrue($master->rawCommand('ACL', 'SETUSER', 'app', 'on', '>app-secret', '~*', '&*', '+@all', '-incr', '-discard'));
+            $connection = $this->sentinelConnection(['username' => 'app', 'password' => 'app-secret', 'name' => 'refusal']);
+
+            $thrown = $this->thrownBy(fn () => $transaction($connection));
+            $this->assertInstanceOf(RedisException::class, $thrown);
+            $this->assertStringContainsString("'incr'", $thrown->getMessage());
+
+            $this->assertTrue($connection->set('after', 'fresh'), 'answered, not queued');
+            $this->assertSame('fresh', $connection->get('after'));
+            $this->assertSame(['fresh'], $connection->transaction(static fn (object $multi): mixed => $multi->get('after')));
+            $this->assertSame('refusal', $connection->client()->client('GETNAME'));
+            $this->assertSame(0, $master->exists('one', 'two'), 'nothing written');
+            $this->assertSame([], $this->logger->warnings());
+        } finally {
+            $master->rawCommand('ACL', 'DELUSER', 'app');
+        }
+    }
+
+    /**
      * @return iterable<string, array{string, string}>
      */
     public static function failedRediscoveries(): iterable
