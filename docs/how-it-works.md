@@ -65,7 +65,7 @@ A sentinel that doesn't answer, or doesn't know the service, is skipped. When no
 
 After a planned failover, Redis lets the old master take writes for about 10 seconds more, and drops them when it becomes a replica. Only then does it close its clients, which is the first they hear of it. So a connection that is held open asks the sentinels every `sentinel_check_interval`, a second by default, whether the master has moved. With 0 it never asks.
 
-- **A majority decides.** A node counts as the master once more than half of the configured sentinels name it. A failover takes that many too, and no sentinel goes back to an older master, so an outdated one cannot take a connection back.
+- **A majority decides.** A node counts as the master once more than half of the configured sentinels name it; an entry listed twice counts once. A failover takes that many too, and no sentinel goes back to an older master, so an outdated one cannot take a connection back.
 - **The check is cheap.** It delays the command it runs before by one `sentinel_timeout` at most, opening the new client included. After a slow check the next one comes later, so that checks take at most a twentieth of the process's time. A sentinel that did not answer is asked last from then on.
 - **It is shared.** One check serves every connection of the process with the same settings. Connections with a different `sentinel_timeout` have a check each, or the first one opened would decide how long the others wait.
 - **A failed check changes nothing.** The connection stays where it is until the next check is due.

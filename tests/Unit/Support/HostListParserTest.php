@@ -34,13 +34,21 @@ final class HostListParserTest extends TestCase
         );
     }
 
+    public function test_an_entry_listed_twice_counts_once(): void
+    {
+        $this->assertSame(
+            [['10.0.0.1', 26379], ['10.0.0.2', 26379], ['10.0.0.1', 26380], ['fd00::1', 26379]],
+            $this->sentinelHosts()->parseHosts('10.0.0.1, 10.0.0.2, 10.0.0.1:26379, 10.0.0.1:26380, fd00::1, [fd00::1], 10.0.0.1'),
+        );
+    }
+
     public function test_it_reads_ipv6_literals_bracketed_and_bare(): void
     {
         // Splitting on the last colon would read a bare literal as host `fd00:` on port 1. The brackets come
         // back off because phpredis re-adds them itself the moment it sees a colon in the host.
         $this->assertSame(
-            [['fd00::1', 26379], ['fd00::1', 26380], ['::1', 26379], ['::1', 26379]],
-            $this->sentinelHosts()->parseHosts('[fd00::1], [fd00::1]:26380, ::1, [::1]'),
+            [['fd00::1', 26379], ['fd00::1', 26380], ['::1', 26379]],
+            $this->sentinelHosts()->parseHosts('[fd00::1], [fd00::1]:26380, ::1'),
         );
     }
 

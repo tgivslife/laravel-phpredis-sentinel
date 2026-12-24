@@ -42,7 +42,7 @@ class SentinelClientFactory
     }
 
     /**
-     * Parse the comma-separated sentinel host list into [host, port] pairs.
+     * Parse the comma-separated sentinel host list into [host, port] pairs, each once.
      *
      * @param  string|array<array-key, scalar|null>  $hosts
      * @return list<array{0: string, 1: int}>

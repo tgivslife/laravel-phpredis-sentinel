@@ -23,7 +23,7 @@ readonly class HostListParser
     ) {}
 
     /**
-     * Parse the comma-separated host list into [host, port] pairs.
+     * Parse the comma-separated host list into [host, port] pairs, each once.
      *
      * @param  string|array<array-key, scalar|null>  $hosts
      * @return list<array{0: string, 1: int}>
@@ -52,7 +52,12 @@ readonly class HostListParser
                 continue;
             }
 
-            $parsed[] = $this->parseHost($segment);
+            $host = $this->parseHost($segment);
+
+            // A majority of the sentinels decides which node is the master: one listed twice would have two votes.
+            if (! in_array($host, $parsed, true)) {
+                $parsed[] = $host;
+            }
         }
 
         return $parsed;
