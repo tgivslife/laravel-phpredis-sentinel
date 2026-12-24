@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Discovery\MasterCheck;
+use Tgi\LaravelPhpRedisSentinel\Discovery\SentinelOrder;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\FakeClock;
 
@@ -249,7 +250,7 @@ final class MasterCheckTest extends TestCase
         $this->names = $names;
 
         return new MasterCheck(
-            array_map(static fn (string $host): array => [$host, 26379], array_keys($names)), 1000, 0.5, $this->clock,
+            new SentinelOrder(array_map(static fn (string $host): array => [$host, 26379], array_keys($names))), 1000, 0.5, $this->clock,
         );
     }
 

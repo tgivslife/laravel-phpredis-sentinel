@@ -104,7 +104,7 @@ Set these on the connection itself, not in `options`.
 | `sentinel_hosts` | required | The sentinels: a comma-separated string or an array of `host` or `host:port`. The port is 26379 when left out. An IPv6 address with a port needs brackets: `[fd00::1]:26379`. |
 | `sentinel_service` | `mymaster` | The name the sentinels know the master by. |
 | `sentinel_username`, `sentinel_password` | none | Credentials for the sentinels. The password can be used alone. |
-| `sentinel_timeout` | `0.5` | How long to wait for a sentinel to connect, and again to answer, in seconds. |
+| `sentinel_timeout` | `0.5` | How long to wait for a sentinel to connect, and again to answer, in seconds. Each gets a fifth of it at first, and all of it only if half of them or more don't answer. See [Sentinels that hang](docs/failovers.md#sentinels-that-hang). |
 | `sentinel_check_interval` | `1000` | How often an open connection asks whether the master has moved, in milliseconds. `0` turns the check off. |
 | `sentinel_subscription_timeout` | `60` | How long a subscription waits for a message before it checks the master and subscribes again, in seconds. |
 | `sentinel_scheme`, `sentinel_context` | none | TLS to the sentinels: see [TLS](#tls). |

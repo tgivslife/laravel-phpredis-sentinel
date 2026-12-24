@@ -26,6 +26,11 @@ use Throwable;
 class MasterResolver
 {
     /**
+     * The part of `sentinel_timeout` each sentinel gets at first: a fifth.
+     */
+    protected const int FIRST_TRY = 5;
+
+    /**
      * Per-process master address cache: cacheKey() => [host, port].
      *
      * A stale entry costs one failed attempt, before the retry rediscovers.
@@ -41,6 +46,13 @@ class MasterResolver
      * @var array<string, MasterCheck>
      */
     protected static array $checks = [];
+
+    /**
+     * Per-process order the sentinels are asked in, one for each cacheKey().
+     *
+     * @var array<string, SentinelOrder>
+     */
+    protected static array $orders = [];
 
     /**
      * @param  Closure(string, int, array<string, mixed>): RedisSentinel  $sentinels  One sentinel's client.
@@ -79,7 +91,8 @@ class MasterResolver
     /**
      * The nodes to try as the master: the cached one alone, or those the sentinels name, each once.
      *
-     * The next sentinel is asked only when the caller wants another node.
+     * The next sentinel is asked only when the caller wants another node. Each gets a part of the timeout at first,
+     * and all of it only if half or more did not answer: under php-fpm, one that hangs holds up every request.
      *
      * @param  bool  $refresh  Whether to ask the sentinels even when the address is cached.
      * @return Generator<int, array{0: string, 1: int}>
@@ -99,22 +112,39 @@ class MasterResolver
             throw new SentinelConfigurationException('No Redis sentinel hosts configured: set sentinel_hosts.');
         }
 
+        $order = static::order($settings);
         $named = [];
         $failures = [];
 
-        foreach ($settings->hosts as [$host, $port]) {
-            try {
-                $master = $this->ask($settings, $host, $port, $deadline);
-            } catch (RedisException $exception) {
-                $failures[] = ["{$host}:{$port}", $exception];
+        foreach ([$settings->sentinelTimeout / static::FIRST_TRY, $settings->sentinelTimeout] as $timeout) {
+            $failures = [];
+            $silent = 0;
 
-                continue;
+            foreach ($order->sentinels() as [$host, $port]) {
+                try {
+                    $master = $this->ask($settings, $host, $port, $timeout, $deadline);
+                } catch (RedisException $exception) {
+                    $failures[] = ["{$host}:{$port}", $exception];
+
+                    // The resolver's own exception is about a sentinel that answered, or that was not asked.
+                    if (! $exception instanceof SentinelDiscoveryException) {
+                        $silent++;
+                        $order->putLast($host, $port);
+                    }
+
+                    continue;
+                }
+
+                if (! in_array($master, $named, true)) {
+                    $named[] = $master;
+
+                    yield $master;
+                }
             }
 
-            if (! in_array($master, $named, true)) {
-                $named[] = $master;
-
-                yield $master;
+            // The few that answered may be wrong, so the others get all of the timeout too.
+            if ($silent * 2 < count($settings->hosts) || $deadline?->spent()) {
+                break;
             }
         }
 
@@ -127,14 +157,16 @@ class MasterResolver
      * The master one sentinel names, or null when it names none that can be used. Its probe timeout is cut to what the
      * deadline has left.
      *
+     * @param  float|null  $timeout  How long to wait for it, in seconds; null for `sentinel_timeout`.
      * @return array{0: string, 1: int}|null
      *
      * @throws RedisException When it does not answer.
      */
-    public function namedBy(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): ?array
+    public function namedBy(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline, ?float $timeout = null): ?array
     {
+        $timeout ??= $settings->sentinelTimeout;
         $config = $settings->config;
-        $config['sentinel_timeout'] = $deadline?->clamp($settings->sentinelTimeout) ?? $settings->sentinelTimeout;
+        $config['sentinel_timeout'] = $deadline?->clamp($timeout) ?? $timeout;
 
         return static::usableAddress(($this->sentinels)($host, $port, $config)->getMasterAddrByName($settings->service));
     }
@@ -168,16 +200,17 @@ class MasterResolver
         }
 
         return static::$checks["{$settings->cacheKey}|{$settings->checkInterval}|{$settings->sentinelTimeout}"]
-            ??= new MasterCheck($settings->hosts, $settings->checkInterval, $settings->sentinelTimeout, $this->clock);
+            ??= new MasterCheck(static::order($settings), $settings->checkInterval, $settings->sentinelTimeout, $this->clock);
     }
 
     /**
-     * Flush the masters and the checks kept for the process.
+     * Flush the masters, the checks and the order of the sentinels kept for the process.
      */
     public static function flushState(): void
     {
         static::$masters = [];
         static::$checks = [];
+        static::$orders = [];
     }
 
     /**
@@ -200,20 +233,29 @@ class MasterResolver
     }
 
     /**
+     * The process's order of the sentinels for these settings.
+     */
+    protected static function order(SentinelConfiguration $settings): SentinelOrder
+    {
+        return static::$orders[$settings->cacheKey] ??= new SentinelOrder($settings->hosts);
+    }
+
+    /**
      * The master one sentinel names, asked only while there is time left to use the answer.
      *
+     * @param  float  $timeout  How long to wait for it, in seconds.
      * @return array{0: string, 1: int}
      *
      * @throws RedisException When it does not answer; a SentinelDiscoveryException when it names no usable master, or
      *                        the deadline was spent before or while it was asked.
      */
-    protected function ask(SentinelConfiguration $settings, string $host, int $port, ?RecoveryDeadline $deadline): array
+    protected function ask(SentinelConfiguration $settings, string $host, int $port, float $timeout, ?RecoveryDeadline $deadline): array
     {
         if ($deadline?->spent()) {
             throw new SentinelDiscoveryException('not tried: the recovery deadline was spent');
         }
 
-        $master = $this->namedBy($settings, $host, $port, $deadline);
+        $master = $this->namedBy($settings, $host, $port, $deadline, $timeout);
 
         // A late answer may name a good master, but a client built from it could only overrun the deadline.
         if ($deadline?->spent()) {

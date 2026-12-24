@@ -13,7 +13,8 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
  * Sentinels, and a replica, out of service, in the two ways a server can be: stopped, when its port refuses at once,
- * or paused, when its port accepts and never answers, so every probe waits out `sentinel_timeout` (0.5 s by default).
+ * or paused, when its port accepts and never answers, so every probe waits out its timeout: a fifth of
+ * `sentinel_timeout` at first, 0.1 s by default, and all of it, 0.5 s, only if half of the sentinels or more don't answer.
  */
 final class SentinelOutageTest extends IntegrationTestCase
 {
@@ -33,9 +34,48 @@ final class SentinelOutageTest extends IntegrationTestCase
 
         $seconds = $this->seconds(fn () => $this->assertOpenOnTheMaster());
 
-        $this->assertGreaterThanOrEqual(0.5, $seconds, 'the first probe waited out its timeout');
-        $this->assertLessThan(1.0, $seconds);
+        $this->assertGreaterThan(0.09, $seconds, 'the first probe waited out its timeout');
+        $this->assertLessThan(0.4, $seconds);
         $this->assertSame([], $this->logger->warnings());
+    }
+
+    public function test_a_sentinel_that_hung_is_asked_last_by_the_next_discovery(): void
+    {
+        $connection = $this->sentinelConnection(['retry_delay' => 0, 'sentinel_timeout' => 2.5]);
+        Servers::pause(Servers::SENTINELS[0]);
+        $seconds = [];
+
+        foreach ([1, 2] as $discovery) {
+            Servers::node(Servers::MASTER)->rawCommand('CLIENT', 'KILL', 'TYPE', 'normal');
+            $seconds[$discovery] = $this->seconds(fn () => $this->assertTrue($connection->ping()));
+            $this->assertCount($discovery, $this->logger->warnings(), 'rediscovered');
+        }
+
+        $this->assertGreaterThan(0.45, $seconds[1]);
+        $this->assertLessThan(0.2, $seconds[2]);
+    }
+
+    /**
+     * Every sentinel stalls for longer than its first probe waits, as on a machine that is short of time.
+     */
+    public function test_a_connection_opens_once_sentinels_that_all_stalled_answer(): void
+    {
+        Servers::pause(...Servers::SENTINELS);
+
+        $child = $this->fork(function (Closure $progress): array {
+            $progress('opening');
+            $seconds = $this->seconds(fn () => $this->assertOpenOnTheMaster(['sentinel_timeout' => 5.0, 'retry_deadline' => 0]));
+
+            return [$seconds, $this->logger->warnings()];
+        });
+        $child->waitFor('opening', 5);
+        // Past the three first probes, of a second each, and into the next one.
+        usleep(3_500_000);
+        Servers::unpause(...Servers::SENTINELS);
+        [$seconds, $warnings] = $child->result(10);
+
+        $this->assertGreaterThan(3.0, $seconds);
+        $this->assertSame([], $warnings, 'not a retry');
     }
 
     public function test_with_every_sentinel_stopped_opening_fails_at_once_naming_every_sentinel(): void
@@ -53,8 +93,8 @@ final class SentinelOutageTest extends IntegrationTestCase
 
         $seconds = $this->seconds(fn () => $this->assertOpeningFailsNamingEverySentinel());
 
-        $this->assertGreaterThanOrEqual(1.5, $seconds, 'three probes of 0.5 s');
-        $this->assertLessThan(2.5, $seconds);
+        $this->assertGreaterThan(1.75, $seconds, 'three probes of 0.1 s, then three of 0.5 s');
+        $this->assertLessThan(2.8, $seconds);
     }
 
     /**
@@ -83,8 +123,8 @@ final class SentinelOutageTest extends IntegrationTestCase
         $rebuilding = $this->seconds(fn () => $this->assertTrue($connection->ping()));
         $next = $this->seconds(fn () => $this->assertTrue($connection->ping()));
 
-        $this->assertGreaterThanOrEqual(1.5, $rebuilding, 'the rebuild waited out every probe');
-        $this->assertLessThan(2.5, $rebuilding, 'one sentinel round, then the old client at once');
+        $this->assertGreaterThan(1.75, $rebuilding, 'the rebuild waited out every probe');
+        $this->assertLessThan(2.8, $rebuilding, 'one search, then the old client at once');
         $this->assertCount($warnings, $this->logger->warnings(), 'the old client worked on its first attempt');
         $this->assertLessThan(0.2, $next, 'no sentinel round before the next operation');
         $this->assertSame(Servers::MASTER, $connection->client()->getPort());
@@ -252,9 +292,12 @@ final class SentinelOutageTest extends IntegrationTestCase
         $this->assertSame($port, Servers::namedMaster());
     }
 
-    private function assertOpenOnTheMaster(): void
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    private function assertOpenOnTheMaster(array $settings = []): void
     {
-        $this->assertSame(Servers::MASTER, $this->sentinelConnection()->client()->getPort());
+        $this->assertSame(Servers::MASTER, $this->sentinelConnection($settings)->client()->getPort());
     }
 
     private function assertOpeningFailsNamingEverySentinel(): void

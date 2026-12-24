@@ -39,12 +39,12 @@ class MasterCheck
     protected int $dueAt;
 
     /**
-     * @param  array<int, array{0: string, 1: int}>  $hosts  The sentinels, in the order they are asked.
+     * @param  SentinelOrder  $order  The sentinels, in the order they are asked.
      * @param  int  $intervalMs  How often they are asked, in milliseconds.
      * @param  float  $timeout  How long a check may take, in seconds.
      */
     public function __construct(
-        protected array $hosts,
+        protected readonly SentinelOrder $order,
         protected readonly int $intervalMs,
         protected readonly float $timeout,
         protected readonly MonotonicClock $clock,
@@ -112,10 +112,11 @@ class MasterCheck
      */
     protected function namedByMost(Closure $ask, RecoveryDeadline $deadline): ?array
     {
-        $most = intdiv(count($this->hosts), 2) + 1;
+        $sentinels = $this->order->sentinels();
+        $most = intdiv(count($sentinels), 2) + 1;
         $named = [];
 
-        foreach ($this->hosts as $key => [$host, $port]) {
+        foreach ($sentinels as [$host, $port]) {
             if ($deadline->spent()) {
                 break;
             }
@@ -123,8 +124,7 @@ class MasterCheck
             $master = $ask($host, $port, $deadline);
 
             if ($master === null) {
-                unset($this->hosts[$key]);
-                $this->hosts[] = [$host, $port];
+                $this->order->putLast($host, $port);
 
                 continue;
             }

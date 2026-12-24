@@ -117,8 +117,9 @@ final class DeadlineTest extends IntegrationTestCase
     }
 
     /**
-     * Three probes of 1.5 s against a 2 s deadline: the second is cut to what the first left. The third is not started,
-     * or gets a millisecond when the second ends just before the deadline, so only the time is asserted.
+     * Three probes of 0.3 s, then one of 1.5 s, against a 2 s deadline: the last is cut to what the others left. The
+     * next is not started, or gets a millisecond when that one ends just before the deadline, so only the time is
+     * asserted.
      */
     public function test_hung_sentinels_are_probed_no_longer_than_the_deadline(): void
     {

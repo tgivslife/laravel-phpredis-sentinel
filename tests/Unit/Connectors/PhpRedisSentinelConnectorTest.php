@@ -1350,11 +1350,11 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             $this->assertSame($client, $follow($client), 'and stays');
         }
 
-        $this->assertSame(3, $this->discoveries, 'every sentinel, once');
+        $this->assertSame(2, $this->discoveries, 'two of three are enough, and the one that is down is asked last');
 
         $connector->connect($config, []);
         $this->assertSame(['10.0.0.9:6380', '10.0.0.9:6380', '10.0.0.9:6380'], $this->clientHosts);
-        $this->assertSame(3, $this->discoveries, 'cached');
+        $this->assertSame(2, $this->discoveries, 'cached');
     }
 
     /**
@@ -1542,7 +1542,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             $this->fail('Expected discovery to fail fast.');
         } catch (SentinelDiscoveryException $exception) {
             $this->assertFalse($exception->anySentinelAnswered);
-            $this->assertSame(2, $this->discoveries, 'one sweep of the fleet, no retries');
+            $this->assertSame(4, $this->discoveries, 'each asked again with the whole timeout, but no retries');
             $this->assertStringContainsString('down-b:26379', $exception->getMessage());
         }
     }
@@ -1623,7 +1623,129 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $connector->connect(['sentinel_hosts' => $sentinel, 'retry_delay' => 0], []);
 
         $this->assertSame(['mymaster'], $asked);
-        $this->assertSame([0.5], $this->sentinelTimeouts, 'a 0.5 s probe fits the 5 s default deadline unclamped');
+        $this->assertSame([0.1], $this->sentinelTimeouts, 'a fifth of 0.5 s at first');
+    }
+
+    /**
+     * A sentinel that hangs holds up every request under php-fpm, but a short timeout alone would fail a connection
+     * that all of them only answer late.
+     */
+    public function test_a_sentinel_gets_all_of_its_timeout_only_if_none_answers_sooner(): void
+    {
+        $asked = [];
+        $sentinel = static function (string $name) use (&$asked): Closure {
+            return static function () use (&$asked, $name): array {
+                $asked[] = $name;
+
+                return count($asked) === 4 ? ['10.0.0.9', '6380'] : throw new RedisException('read error on connection');
+            };
+        };
+        $connector = $this->connector(['s1:26379' => $sentinel('s1'), 's2:26379' => $sentinel('s2')]);
+
+        $connector->connect($this->config('s1:26379,s2:26379', ['sentinel_timeout' => 1.0]), []);
+
+        $this->assertSame(['s1', 's2', 's1', 's2'], $asked);
+        $this->assertSame([0.2, 0.2, 1.0, 1.0], $this->sentinelTimeouts);
+        $this->assertSame([], $this->logger->warnings(), 'not a retry');
+    }
+
+    /**
+     * @return array<string, array{mixed}>
+     */
+    public static function answersOfNoUse(): array
+    {
+        return [
+            'it knows no master' => [false],
+            'it names a node that is gone' => [['10.0.0.7', '6379']],
+        ];
+    }
+
+    /**
+     * Otherwise a sentinel that is wrong would keep the others at the short timeout, on every retry too.
+     */
+    #[DataProvider('answersOfNoUse')]
+    public function test_one_answer_of_no_use_does_not_keep_the_others_from_all_of_their_timeout(mixed $answer): void
+    {
+        $slow = fn (): array => end($this->sentinelTimeouts) === 1.0
+            ? ['10.0.0.9', '6380'] : throw new RedisException('read error on connection');
+        $connector = $this->connector([
+            'wrong:26379' => static fn (): mixed => $answer, 's2:26379' => $slow, 's3:26379' => $slow,
+        ], deadMasters: ['10.0.0.7']);
+
+        $connector->connect($this->config('wrong:26379,s2:26379,s3:26379', ['sentinel_timeout' => 1.0]), []);
+
+        $this->assertSame([0.2, 0.2, 0.2, 1.0, 1.0], $this->sentinelTimeouts);
+        $this->assertSame('10.0.0.9:6380', end($this->clientHosts));
+        $this->assertSame([], $this->logger->warnings(), 'not a retry');
+    }
+
+    /**
+     * When the master is gone, most sentinels name it until the failover: asking the one that hangs again, for longer,
+     * would only hold up the retries.
+     */
+    public function test_a_sentinel_that_hangs_is_not_asked_again_when_most_have_answered(): void
+    {
+        $dead = static fn (): array => ['10.0.0.7', '6379'];
+        $connector = $this->connector([
+            'hangs:26379' => static fn (): never => throw new RedisException('read error on connection'),
+            's2:26379' => $dead, 's3:26379' => $dead,
+        ], deadMasters: ['10.0.0.7']);
+
+        try {
+            $connector->connect($this->config('hangs:26379,s2:26379,s3:26379', ['retry_attempts' => 0]), []);
+            $this->fail('Expected no usable master.');
+        } catch (SentinelFailoverException) {
+            $this->assertSame([0.1, 0.1, 0.1], $this->sentinelTimeouts);
+        }
+    }
+
+    /**
+     * Asked first again, one that hangs would hold up each of them. One that was not asked keeps its place.
+     */
+    public function test_a_sentinel_that_did_not_answer_is_asked_last_by_every_later_lookup_and_check(): void
+    {
+        $asked = [];
+        $hangs = 's1';
+        $sentinel = function (string $name) use (&$asked, &$hangs): Closure {
+            return function () use (&$asked, &$hangs, $name): array {
+                $asked[] = $name;
+
+                if ($hangs === $name) {
+                    $this->clock->advance(5000);
+
+                    throw new RedisException('read error on connection');
+                }
+
+                return ['10.0.0.9', '6380'];
+            };
+        };
+        $connector = $this->connector(['s1:26379' => $sentinel('s1'), 's2:26379' => $sentinel('s2'), 's3:26379' => $sentinel('s3')]);
+        $config = $this->config('s1:26379,s2:26379,s3:26379', ['retry_deadline' => 5000]);
+
+        try {
+            $connector->connect($config, []);
+            $this->fail('Expected the sentinel that hangs to use up the deadline.');
+        } catch (SentinelDiscoveryException) {
+            $this->assertSame(['s1'], $asked);
+        }
+
+        $asked = [];
+        $connection = $connector->connect($config, []);
+        $this->assertSame(['s2'], $asked, 'the next lookup');
+
+        $asked = [];
+        $this->clock->advance(1000);
+        $this->follow($connection)($connection->client());
+        $this->assertSame(['s2', 's3'], $asked, 'the check of the master');
+
+        // The check finds another that hangs, and the next lookup knows.
+        $asked = [];
+        $hangs = 's2';
+        $this->clock->advance(1000);
+        $this->follow($connection)($connection->client());
+        (new ReflectionProperty(MasterResolver::class, 'masters'))->setValue(null, []);
+        $connector->connect($config, []);
+        $this->assertSame(['s2', 's3'], $asked);
     }
 
     /**
@@ -1868,6 +1990,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             $this->fail('Expected discovery to stop once the budget was spent.');
         } catch (SentinelDiscoveryException $exception) {
             $this->assertSame(1, $this->discoveries, 'the second sentinel must not be probed');
+            $this->assertStringContainsString('slow:26379 (read error on connection)', $exception->getMessage());
             $this->assertStringContainsString('good:26379 (not tried', $exception->getMessage());
             $this->assertSame([0.04], $this->sentinelTimeouts, 'the probe is clamped to the budget');
         }

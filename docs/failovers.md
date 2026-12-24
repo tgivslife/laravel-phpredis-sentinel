@@ -10,6 +10,7 @@ This page describes what your application sees while the master changes, and wha
 - [Scans](#scans)
 - [Transactions, pipelines and WATCH](#transactions-pipelines-and-watch)
 - [Scripts](#scripts)
+- [Sentinels that hang](#sentinels-that-hang)
 - [Time limits](#time-limits)
 - [Persistent connections](#persistent-connections)
 - [Not supported](#not-supported)
@@ -102,13 +103,23 @@ A cursor only means something to the server that gave it. A scan page that is re
 
 An `EVALSHA` that you send with a hash of your own, in a pipeline for example, does not: Redis doesn't replicate the scripts that `SCRIPT LOAD` has loaded. The new master then answers `false`, and nothing has run. Load the script again, or use `eval()`.
 
+## Sentinels that hang
+
+A sentinel that hangs, or whose machine is gone, holds up whoever asks it. A sentinel that is only stopped doesn't: its port refuses at once.
+
+- **Opening a connection, or finding a new master,** takes a fifth of `sentinel_timeout` longer, 0.1 seconds by default.
+- **The regular check on an open connection** can take the whole `sentinel_timeout`, once.
+- **A process then asks that sentinel last,** so a worker or a command waits only once.
+- **Under php-fpm every request starts anew.** If the sentinel is the first in `sentinel_hosts`, every request that uses Redis waits, until it is back or you move it to the end of the list.
+- **Sentinels that are far away need a higher `sentinel_timeout`.** If none can answer within a fifth of it, each lookup asks all of them in vain first.
+
+In a test with 20 php-fpm workers and requests that only read one key, that wait cut the throughput from 9,800 to 195 requests a second. A lower `sentinel_timeout` helps if your sentinels are near: with `0.1`, each request waited 0.02 seconds, and there were 905 a second.
+
 ## Time limits
 
 `retry_deadline` bounds connecting, TLS and waiting for replies. Once it has passed, nothing new is started, but a wait that has begun can end a little later.
 
 It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup for as long as the system's resolver waits, often 10 seconds. The names in `sentinel_hosts` are looked up every time a sentinel is asked, so use IP addresses there, or a local caching resolver.
-
-A sentinel that hangs delays a command by `sentinel_timeout` at most, and is asked last from then on.
 
 ## Persistent connections
 
