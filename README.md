@@ -299,6 +299,8 @@ A connection that moves to a new master without a failure logs an info line inst
 Redis sentinel connection [default]: the master has moved, continuing on 10.0.0.2:6379
 ```
 
+The time the channel takes counts towards `retry_deadline`, so a slow one leaves less for the retries. An error in it is ignored, so that it doesn't stop a recovery.
+
 ## Development
 
 ```bash

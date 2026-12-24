@@ -8,11 +8,15 @@ use Closure;
 use Illuminate\Redis\Connections\PhpRedisConnection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
 use Redis;
 use RedisException;
 use RedisSentinel;
 use ReflectionProperty;
+use RuntimeException;
 use stdClass;
+use Stringable;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
 use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
@@ -66,6 +70,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
      * @param  array<string, int>  $commandMs  auth, select, client or info => how far each call moves the clock.
      * @param  list<string>  $wrongPasswordHosts  Hosts that refuse the password.
      * @param  int  $databases  How many databases every data node has.
+     * @param  LoggerInterface|null  $logger  The application's logger; null for one that keeps every record.
      */
     private function connector(
         array $sentinels,
@@ -78,6 +83,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         array $commandMs = [],
         array $wrongPasswordHosts = [],
         int $databases = 16,
+        ?LoggerInterface $logger = null,
     ): PhpRedisSentinelConnector {
         $sentinelClient = function (string $host, int $port, array $config) use ($sentinels): RedisSentinel {
             $this->discoveries++;
@@ -207,7 +213,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             };
         };
 
-        return new PhpRedisSentinelConnector($this->logger, $sentinelClient, $dataClient, $this->clock);
+        return new PhpRedisSentinelConnector($logger ?? $this->logger, $sentinelClient, $dataClient, $this->clock);
     }
 
     /**
@@ -1572,6 +1578,28 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $this->assertSame(['10.0.0.5:6379'], $this->clientHosts, 'only the promoted node is ever connected to');
         $this->assertSame(3, $this->discoveries);
         $this->assertCount(2, $this->logger->warnings(), 'every retry logs a warning');
+    }
+
+    public function test_a_log_that_fails_does_not_end_the_retries(): void
+    {
+        $answers = [false, ['10.0.0.5', '6379']];
+
+        $connector = $this->connector(['s1:26379' => static function () use (&$answers): mixed {
+            return array_shift($answers);
+        }], logger: new class extends AbstractLogger
+        {
+            /**
+             * @param  array<array-key, mixed>  $context
+             */
+            public function log($level, string|Stringable $message, array $context = []): never
+            {
+                throw new RuntimeException('No space left on device');
+            }
+        });
+
+        $connector->connect($this->config('s1:26379'), []);
+
+        $this->assertSame(['10.0.0.5:6379'], $this->clientHosts);
     }
 
     public function test_connect_fails_fast_when_no_sentinel_answers_at_all(): void

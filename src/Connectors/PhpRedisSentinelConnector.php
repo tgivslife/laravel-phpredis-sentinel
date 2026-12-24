@@ -20,6 +20,7 @@ use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MonotonicClock;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
+use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryLogger;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SystemClock;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
@@ -58,6 +59,8 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
      */
     protected const array SETUP_COMMAND_KEYS = ['password' => true, 'database' => true, 'name' => true];
 
+    protected readonly RecoveryLogger $logger;
+
     protected readonly SentinelClientFactory $sentinelClients;
 
     protected readonly MasterResolver $resolver;
@@ -85,11 +88,12 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
      * @param  MonotonicClock  $clock  Measures and paces the retry budget.
      */
     public function __construct(
-        protected readonly LoggerInterface $logger,
+        LoggerInterface $logger,
         ?Closure $sentinels = null,
         ?Closure $clients = null,
         protected readonly MonotonicClock $clock = new SystemClock,
     ) {
+        $this->logger = new RecoveryLogger($logger);
         $this->sentinelClients = new SentinelClientFactory;
         $this->resolver = new MasterResolver($sentinels ?? $this->sentinelClients->make(...), $clock);
         $this->clients = $clients ?? $this->createClient(...);

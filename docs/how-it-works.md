@@ -84,6 +84,8 @@ The connection doesn't ask while something belongs to its client: a transaction,
 
 **One warning per retry.** For a command, it says whether the failed attempt may have run. A rediscovery that fails is named in the next warning, or in the final error, rather than on a line of its own.
 
+**The log cannot stop a recovery.** An error it raises is dropped. Raised to the caller, it would leave the connection on the client it lost, and every later command would fail too. Nothing is logged while a record is being written, on any connection, as a listener of the log may use the connection that is failing, for example to queue a job, and would be called again for its own failure, without end. The time it takes does count towards the deadline, which is a promise to the caller, and the log may be slow because of the same outage.
+
 ### What counts as a failover
 
 A failure is retried when its message contains one of the fragments in `SentinelRetryPolicy`. They include every one that Laravel's `PhpRedisConnection::command()` recovers from, except the two that only a Cluster gives. Some need an explanation:
