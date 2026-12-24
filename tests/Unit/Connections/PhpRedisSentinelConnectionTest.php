@@ -1359,6 +1359,8 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             'bzmpop' => ['bzmpop', [3, ['z'], 'MIN', 1], 5.0, false, false],
             'a float timeout' => ['blpop', [['q'], 0.5], 2.5, [], null],
             'a numeric-string timeout' => ['brpoplpush', ['src', 'dst', '3'], 5.0, false, false],
+            'a timeout too long to measure' => ['blpop', [['q'], PHP_INT_MAX], 2_147_483_649.0, [], null],
+            'an infinite timeout' => ['brpoplpush', ['src', 'dst', INF], 2_147_483_649.0, false, false],
         ];
     }
 

@@ -32,6 +32,12 @@ class ConnectionSettings
     public const float DEFAULT_SUBSCRIPTION_TIMEOUT = 60.0;
 
     /**
+     * The longest wait a setting can ask for, in its own unit. phpredis refuses a timeout of more seconds than that,
+     * and as many still fit an integer in nanoseconds, which the clock counts in.
+     */
+    public const int LONGEST_WAIT = 2_147_483_647;
+
+    /**
      * The Sentinel settings, read on a Sentinel connection itself with the exact case.
      *
      * @var non-empty-list<string>
@@ -148,7 +154,7 @@ class ConnectionSettings
      * @param  array<array-key, mixed>  $config
      * @param  string  $unit  What the number counts, for the message, such as `milliseconds`; '' for a plain count.
      *
-     * @throws SentinelConfigurationException When the setting is not a whole number of 0 or more.
+     * @throws SentinelConfigurationException When the setting is not a whole number of 0 or more, or too long a wait.
      */
     public static function wholeNumber(array $config, string $key, int $default, string $unit = ''): int
     {
@@ -162,6 +168,10 @@ class ConnectionSettings
                 $unit === '' ? '' : " of {$unit}",
                 static::describe($value),
             ));
+        }
+
+        if ($unit !== '') {
+            static::ensureNotTooLong($key, $number, $unit, $value);
         }
 
         return $number;
@@ -390,7 +400,7 @@ class ConnectionSettings
      *
      * @param  array<array-key, mixed>  $config
      *
-     * @throws SentinelConfigurationException When the setting is not a positive number.
+     * @throws SentinelConfigurationException When the setting is not a positive number, or too long a wait.
      */
     protected static function positiveSeconds(array $config, string $key, float $default): float
     {
@@ -409,7 +419,34 @@ class ConnectionSettings
             ));
         }
 
+        static::ensureNotTooLong($key, $seconds, 'seconds', $value);
+
         return $seconds;
+    }
+
+    /**
+     * Ensure a setting asks for no longer a wait than can be measured, as PHP_INT_MAX for "no limit" does.
+     *
+     * @param  mixed  $given  The setting as it was given, for the message.
+     *
+     * @throws SentinelConfigurationException When it does.
+     */
+    protected static function ensureNotTooLong(string $key, int|float $wait, string $unit, mixed $given): void
+    {
+        if ($wait > static::LONGEST_WAIT) {
+            throw new SentinelConfigurationException(sprintf(
+                '%s must be at most %d %s, %s given%s',
+                $key,
+                static::LONGEST_WAIT,
+                $unit,
+                static::describe($given),
+                match ($key) {
+                    'retry_deadline' => '; 0 removes the limit.',
+                    'sentinel_check_interval' => '; 0 turns the check off.',
+                    default => '.',
+                },
+            ));
+        }
     }
 
     /**

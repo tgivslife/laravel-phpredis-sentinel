@@ -64,6 +64,15 @@ final class ConnectionSettingsTest extends TestCase
         ConnectionSettings::wholeNumber(['retry_delay' => '0500'], 'retry_delay', 500, 'milliseconds');
     }
 
+    public function test_the_longest_wait_is_accepted_and_a_count_has_no_maximum(): void
+    {
+        $longest = 2_147_483_647;
+
+        $this->assertSame($longest, ConnectionSettings::wholeNumber(['retry_deadline' => $longest], 'retry_deadline', 5000, 'milliseconds'));
+        $this->assertSame((float) $longest, ConnectionSettings::dataNodeTimeout(['read_timeout' => $longest], 'read_timeout'));
+        $this->assertSame(PHP_INT_MAX, ConnectionSettings::wholeNumber(['retry_attempts' => PHP_INT_MAX], 'retry_attempts', 3));
+    }
+
     public function test_the_host_list_keeps_a_string_or_a_list_of_strings_as_given(): void
     {
         $this->assertSame('s1, s2:26380', ConnectionSettings::hostList(['sentinel_hosts' => 's1, s2:26380']));

@@ -648,6 +648,48 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             ->connect(array_replace($this->config('s1:26379'), $override), []);
     }
 
+    /**
+     * @return array<string, array{array<string, mixed>, string}>
+     */
+    public static function waitsTooLongToMeasure(): array
+    {
+        return [
+            'retry_deadline, for no limit' => [
+                ['retry_deadline' => PHP_INT_MAX], 'retry_deadline must be at most 2147483647 milliseconds, 9223372036854775807 given; 0 removes the limit.',
+            ],
+            'sentinel_check_interval, for never' => [
+                ['sentinel_check_interval' => PHP_INT_MAX],
+                'sentinel_check_interval must be at most 2147483647 milliseconds, 9223372036854775807 given; 0 turns the check off.',
+            ],
+            'retry_delay' => [['retry_delay' => '2147483648'], "retry_delay must be at most 2147483647 milliseconds, '2147483648' given."],
+            'sentinel_timeout' => [['sentinel_timeout' => 10 ** 13], 'sentinel_timeout must be at most 2147483647 seconds, 10000000000000 given.'],
+            'sentinel_subscription_timeout' => [
+                ['sentinel_subscription_timeout' => 1e10], 'sentinel_subscription_timeout must be at most 2147483647 seconds, 10000000000.0 given.',
+            ],
+            'timeout' => [['timeout' => 2_147_483_648], 'timeout must be at most 2147483647 seconds, 2147483648 given.'],
+            'read_timeout' => [['read_timeout' => 2_147_483_648], 'read_timeout must be at most 2147483647 seconds, 2147483648 given.'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('waitsTooLongToMeasure')]
+    public function test_a_time_setting_too_long_to_measure_is_refused_before_anything_is_contacted(array $settings, string $message): void
+    {
+        try {
+            // array_replace, not +: the setting must win over the helper's retry_delay.
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect(array_replace($this->config('s1:26379'), $settings), []);
+
+            $this->fail('Expected the setting to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertSame($message, $exception->getMessage());
+            $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
+            $this->assertSame([], $this->clientHosts, 'no client is built');
+        }
+    }
+
     public function test_caches_the_master_per_process(): void
     {
         $connector = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']]);

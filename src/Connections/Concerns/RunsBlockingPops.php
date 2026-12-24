@@ -7,6 +7,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Connections\Concerns;
 use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
+use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
 
 /**
@@ -45,6 +46,8 @@ trait RunsBlockingPops
      * A numeric string counts only where phpredis takes one: brpoplpush, blmove, blmpop and bzmpop wait it out,
      * while the pops that take their timeout last refuse it at once, and are left to do so.
      *
+     * A timeout too long to measure counts as the longest wait there is, and Redis is still sent the one given.
+     *
      * @param  array<array-key, mixed>  $parameters
      * @return array{array-key, float}|null
      */
@@ -60,7 +63,7 @@ trait RunsBlockingPops
         $timeout = $parameters[$key] ?? null;
 
         if (is_int($timeout) || is_float($timeout) || ($position !== -1 && is_numeric($timeout))) {
-            return [$key, (float) $timeout];
+            return [$key, (float) min((float) $timeout, ConnectionSettings::LONGEST_WAIT)];
         }
 
         return null;
