@@ -749,7 +749,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
     public function test_the_retry_predicate_is_case_insensitive(): void
     {
         $refreshes = [];
-        $client = $this->flakyClient(1, 'CONNECTION REFUSED by peer');
+        $client = $this->flakyClient(1, 'Connection Refused by peer');
         $connection = $this->connection($client, null, $refreshes);
 
         $this->assertSame('PONG', $connection->command('ping'));

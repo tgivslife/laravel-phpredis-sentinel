@@ -85,6 +85,24 @@ final class RetryOutcomeTest extends IntegrationTestCase
     }
 
     /**
+     * The master has answered, so the script has run, whatever its error says.
+     */
+    public function test_an_error_a_script_words_like_a_lost_connection_is_raised_and_the_script_runs_once(): void
+    {
+        $connection = $this->sentinelConnection(['command_retries' => 1]);
+
+        try {
+            $connection->eval("redis.call('incr', KEYS[1]) return redis.error_reply('UPSTREAM socket closed')", 1, 'runs');
+            $this->fail("Expected the script's error to be raised.");
+        } catch (RedisException $exception) {
+            $this->assertSame('UPSTREAM socket closed', $exception->getMessage());
+        }
+
+        $this->assertSame('1', $connection->get('runs'), 'ran once');
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
      * A job pushed while the master is too busy to answer: it is queued once the master gets to it, and once only.
      */
     public function test_a_job_pushed_to_a_master_too_busy_to_answer_is_raised_and_queued_once(): void

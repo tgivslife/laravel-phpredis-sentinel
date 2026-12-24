@@ -64,6 +64,20 @@ class SentinelRetryPolicy
     ];
 
     /**
+     * The codes of the error replies that mean the master is gone. Any other reply can hold a fragment by chance: a
+     * NOPERM quotes the user's name, and a script words its errors as it likes.
+     *
+     * @var list<string>
+     */
+    protected const array RETRYABLE_ERROR_CODES = ['LOADING', 'MASTERDOWN', 'READONLY', 'UNBLOCKED'];
+
+    /**
+     * An error reply, which begins with its code in capitals. phpredis words a reconnect that failed at its AUTH or
+     * SELECT like one.
+     */
+    protected const string ERROR_REPLY = '/^(?!(?:AUTH|SELECT) failed )([A-Z][A-Z0-9_]+) /';
+
+    /**
      * @param  LoggerInterface  $logger  Receives a warning for every retry.
      * @param  int  $attempts  Retries after the initial failure (`retry_attempts`).
      * @param  int  $delayMs  Wait between attempts in milliseconds (`retry_delay`).
@@ -207,7 +221,13 @@ class SentinelRetryPolicy
             return false;
         }
 
-        return Str::contains($exception->getMessage(), static::RETRYABLE_ERROR_FRAGMENTS, ignoreCase: true);
+        $message = $exception->getMessage();
+
+        if (preg_match(static::ERROR_REPLY, $message, $reply) === 1 && ! in_array($reply[1], static::RETRYABLE_ERROR_CODES, true)) {
+            return false;
+        }
+
+        return Str::contains($message, static::RETRYABLE_ERROR_FRAGMENTS, ignoreCase: true);
     }
 
     /**

@@ -69,6 +69,37 @@ final class AuthenticationTest extends IntegrationTestCase
     }
 
     /**
+     * The refusal quotes the user's name, which here reads like the error of a demoted master.
+     */
+    public function test_a_refusal_that_quotes_a_user_named_readonly_is_raised_without_a_retry(): void
+    {
+        $rules = ['on', '>app-secret', '~*', '&*', '+@all', '-@write', '-subscribe', '-client|setname'];
+
+        $this->withAclUser([Servers::MASTER], 'readonly', $rules, function (): void {
+            $user = ['username' => 'readonly', 'password' => 'app-secret'];
+            $connection = $this->sentinelConnection($user);
+
+            foreach ([
+                'set' => static fn (): mixed => $connection->set('key', 'value'),
+                'brpoplpush' => static fn (): mixed => $connection->command('brpoplpush', ['queue', 'reserved', 1]),
+                'subscribe' => static fn (): mixed => $connection->subscribe('news', static fn () => null),
+                'incr' => static fn (): mixed => $connection->transaction(static fn (Redis $transaction): mixed => $transaction->incr('key')),
+            ] as $command => $refused) {
+                try {
+                    $refused();
+                    $this->fail("Expected {$command} to be refused.");
+                } catch (RedisException $exception) {
+                    $this->assertSame("NOPERM User readonly has no permissions to run the '{$command}' command", $exception->getMessage());
+                }
+            }
+
+            $this->assertNull($connection->get('key'), 'the connection works on');
+            $this->assertOpeningFails(['name' => 'worker'] + $user, "NOPERM User readonly has no permissions to run the 'client|setname' command");
+            $this->assertSame([], $this->logger->warnings());
+        });
+    }
+
+    /**
      * phpredis only answers false, which Laravel drops, as if the handler had unsubscribed.
      */
     public function test_a_subscription_the_user_has_no_permission_for_is_raised(): void

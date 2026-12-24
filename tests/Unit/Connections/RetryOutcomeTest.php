@@ -64,8 +64,8 @@ final class RetryOutcomeTest extends TestCase
             'incr did not run',
         ];
         yield 'phpredis reconnected, and its AUTH failed' => [new LosingClient(new RedisException('AUTH failed while reconnecting'), sent: true), 'incr did not run'];
-        yield 'a script error that only reads like a failover' => [
-            new LosingClient(new RedisException('CUSTOM the socket is gone'), errorReply: true),
+        yield 'a script error without a code, which reads like a failover' => [
+            new LosingClient(new RedisException('the socket is gone'), errorReply: true),
             'incr may have run',
         ];
 

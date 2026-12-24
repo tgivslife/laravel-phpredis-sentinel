@@ -211,7 +211,10 @@ final class SentinelRetryPolicyTest extends TestCase
             // In the framework's own list but historically absent from ours; the connection bypasses the
             // vendor's handling, so missing it here would be an outright regression rather than a gap.
             'vendor parity' => 'Error while reading line from the server',
-            'matched without regard to case' => 'CONNECTION REFUSED by peer',
+            'matched without regard to case' => 'Connection Refused by peer',
+            // phpredis's own, though each begins like an error reply.
+            'reconnect that failed at its AUTH' => 'AUTH failed while reconnecting',
+            'reconnect that failed at its SELECT' => 'SELECT failed while reconnecting',
             // The C library words the errors of a connect: glibc (Debian) and musl (Alpine) differ (phpredis 6.3).
             'unanswered connect on glibc' => 'Connection timed out',
             'unanswered connect on musl' => 'Operation timed out',
@@ -266,6 +269,22 @@ final class SentinelRetryPolicyTest extends TestCase
             'WRONGTYPE Operation against a key holding the wrong kind of value',
             'OOM command not allowed when used memory > maxmemory.',
             'NOAUTH Authentication required.',
+        ] as $message) {
+            $this->assertFalse($policy->isRetryable(new RedisException($message)), $message);
+        }
+    }
+
+    public function test_an_error_reply_that_only_contains_a_transport_word_is_not_retryable(): void
+    {
+        $policy = $this->policy();
+
+        foreach ([
+            'NOPERM User readonly has no permissions to run the \'set\' command',
+            // A script's own.
+            'UPSTREAM socket failed',
+            'QUOTA_2 the account is readonly',
+            // An administrator's, not that of a demoted master.
+            'UNBLOCKED client unblocked via CLIENT UNBLOCK',
         ] as $message) {
             $this->assertFalse($policy->isRetryable(new RedisException($message)), $message);
         }

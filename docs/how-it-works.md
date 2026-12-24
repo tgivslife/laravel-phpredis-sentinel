@@ -98,6 +98,8 @@ A failure is retried when its message contains one of the fragments in `Sentinel
 | `bytes failed with errno=` | PHP, for a send that failed, whatever the cause. A server does not run a command it got half of |
 | `:bad length` | OpenSSL, for a send on a TLS socket where a longer one was cut off, which PHP did not report |
 
+**An error reply has to begin with the right code too:** `READONLY`, `MASTERDOWN`, `LOADING` or `UNBLOCKED`. Its text can hold a fragment by chance: a `NOPERM` quotes the user's name, which may be `readonly`, and a script words its errors as it likes. The reply is known by the code in capitals that it begins with. Redis asks scripts to give their errors one too, and an error without a code is still judged by its text. phpredis has two messages that begin like one, `AUTH failed while reconnecting` and `SELECT failed while reconnecting`, and those are retried.
+
 Two messages are left out on purpose:
 
 - `Failed to enable crypto` names no cause, and a TLS setup that is refused reads the same as a server that closed the connection.
