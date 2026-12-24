@@ -64,10 +64,10 @@ final class ConnectionSettingsTest extends TestCase
         ConnectionSettings::wholeNumber(['retry_delay' => '0500'], 'retry_delay', 500, 'milliseconds');
     }
 
-    public function test_the_host_list_keeps_a_string_or_a_list_of_scalars_as_given(): void
+    public function test_the_host_list_keeps_a_string_or_a_list_of_strings_as_given(): void
     {
         $this->assertSame('s1, s2:26380', ConnectionSettings::hostList(['sentinel_hosts' => 's1, s2:26380']));
-        $this->assertSame(['s1', 26380, null], ConnectionSettings::hostList(['sentinel_hosts' => ['s1', 26380, null]]));
+        $this->assertSame(['s1', 's2:26380', null], ConnectionSettings::hostList(['sentinel_hosts' => ['s1', 's2:26380', null]]));
     }
 
     /**
@@ -86,6 +86,8 @@ final class ConnectionSettingsTest extends TestCase
             'sentinel username' => [static fn (): string => ConnectionSettings::sentinelUsername(['sentinel_username' => ['ops']]), 'sentinel_username must be a string, array given.'],
             'host list' => [static fn (): string|array => ConnectionSettings::hostList(['sentinel_hosts' => 5]), 'sentinel_hosts must be a string or a list, int given.'],
             'host list entry' => [static fn (): string|array => ConnectionSettings::hostList(['sentinel_hosts' => [['s1']]]), 'sentinel_hosts entries must be strings, array given.'],
+            'host list entry, a port alone' => [static fn (): string|array => ConnectionSettings::hostList(['sentinel_hosts' => ['s1', 26380]]), 'sentinel_hosts entries must be strings, int given.'],
+            'host list entry, a boolean' => [static fn (): string|array => ConnectionSettings::hostList(['sentinel_hosts' => [false]]), 'sentinel_hosts entries must be strings, bool given.'],
         ];
     }
 

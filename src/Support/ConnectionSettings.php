@@ -168,10 +168,10 @@ class ConnectionSettings
     }
 
     /**
-     * The sentinel host list, as a string or a list of scalars.
+     * The sentinel host list, as a string or a list of strings, where null stands for an env() that is not set.
      *
      * @param  array<array-key, mixed>  $config
-     * @return string|array<array-key, scalar|null>
+     * @return string|array<array-key, string|null>
      *
      * @throws SentinelConfigurationException When the setting is neither.
      */
@@ -190,7 +190,7 @@ class ConnectionSettings
         $list = [];
 
         foreach ($hosts as $key => $host) {
-            if (! is_scalar($host) && $host !== null) {
+            if (! is_string($host) && $host !== null) {
                 throw new SentinelConfigurationException(sprintf('sentinel_hosts entries must be strings, %s given.', get_debug_type($host)));
             }
 

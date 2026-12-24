@@ -6,6 +6,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Discovery;
 
 use RedisSentinel;
 use RuntimeException;
+use SensitiveParameter;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Support\ConnectionSettings;
 use Tgi\LaravelPhpRedisSentinel\Support\HostListParser;
@@ -46,9 +47,9 @@ class SentinelClientFactory
      * @param  string|array<array-key, scalar|null>  $hosts
      * @return list<array{0: string, 1: int}>
      *
-     * @throws SentinelConfigurationException When an entry is malformed or names an illegal port.
+     * @throws SentinelConfigurationException When an entry is malformed, looks like a URL or names an illegal port.
      */
-    public function parseHosts(string|array $hosts): array
+    public function parseHosts(#[SensitiveParameter] string|array $hosts): array
     {
         return (new HostListParser('sentinel_hosts', static::DEFAULT_SENTINEL_PORT))->parseHosts($hosts);
     }

@@ -222,6 +222,41 @@ final class HostListParserTest extends TestCase
         ];
     }
 
+    /**
+     * @param  string|list<string>  $hosts
+     */
+    #[DataProvider('urlsAndCredentials')]
+    public function test_an_entry_that_may_hold_a_password_is_refused_without_repeating_it(string|array $hosts): void
+    {
+        $this->expectExceptionObject(new SentinelConfigurationException(
+            'sentinel_hosts takes only host or host:port, without a scheme, credentials or options: for TLS set'
+            .' sentinel_scheme to tls, and for credentials sentinel_username and sentinel_password.'
+            .' The entry is not repeated here, as it may hold a password.'
+        ));
+
+        $this->sentinelHosts()->parseHosts($hosts);
+    }
+
+    /**
+     * @return array<string, array{string|list<string>}>
+     */
+    public static function urlsAndCredentials(): array
+    {
+        return [
+            'scheme' => ['tls://10.0.0.1'],
+            'scheme and port' => ['tcp://10.0.0.1:26379'],
+            'password' => ['redis://:secret@10.0.0.1:26379'],
+            'password without a scheme' => ['secret@10.0.0.1:26379'],
+            'password as an option' => ['10.0.0.1:26379?password=secret'],
+            'password in a connection string' => ['10.0.0.1:26379,password=secret,ssl=True'],
+            'password with a comma' => ['redis://:sec,ret@10.0.0.1:26379'],
+            'password with a comma, without a scheme' => [':sec,ret@10.0.0.1:26379'],
+            'second entry of a string' => ['10.0.0.1,redis://:secret@10.0.0.2'],
+            'entry after a malformed one' => ['10.0.0.1:abc,redis://:secret@10.0.0.2'],
+            'second entry of an array' => [['10.0.0.1', 'redis://:secret@10.0.0.2']],
+        ];
+    }
+
     public function test_it_refuses_an_unclosed_ipv6_bracket(): void
     {
         $this->expectExceptionObject(new SentinelConfigurationException('Malformed host [[fd00::1] in sentinel_hosts - a bracketed IPv6 literal needs its closing bracket.'));

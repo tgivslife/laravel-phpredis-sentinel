@@ -46,6 +46,24 @@ final class SentinelClientFactoryTest extends TestCase
         $this->factory->parseHosts('s1:abc');
     }
 
+    /**
+     * PHP lists the arguments of every call in a stack trace, unless php.ini turns that off, and logs keep them.
+     */
+    public function test_a_password_in_the_host_list_is_not_in_the_stack_trace(): void
+    {
+        $ignored = (string) ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $this->factory->parseHosts('redis://:secret@10.0.0.1');
+            $this->fail('Expected the URL to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertStringContainsString('SensitiveParameterValue', $exception->getTraceAsString());
+            $this->assertStringNotContainsString('secret', $exception->getTraceAsString());
+        } finally {
+            ini_set('zend.exception_ignore_args', $ignored);
+        }
+    }
+
     public function test_options_default_to_half_a_second_and_no_auth(): void
     {
         $this->assertSame(

@@ -56,6 +56,12 @@ final class InvalidSentinelHostsTest extends TestCase
                 'Malformed host [[fd00::1] in sentinel_hosts - a bracketed IPv6 literal needs its closing bracket.',
             ],
             'an empty host' => [['sentinel_hosts' => ':26379'], 'Empty host in sentinel_hosts entry [:26379].'],
+            'a URL with a password' => [
+                ['sentinel_hosts' => 's1:26379,redis://:secret@s2:26379'],
+                'sentinel_hosts takes only host or host:port, without a scheme, credentials or options: for TLS set'
+                .' sentinel_scheme to tls, and for credentials sentinel_username and sentinel_password.'
+                .' The entry is not repeated here, as it may hold a password.',
+            ],
             'not a string or a list' => [['sentinel_hosts' => 26379], 'sentinel_hosts must be a string or a list, int given.'],
             'an entry that is not a string' => [['sentinel_hosts' => ['s1', ['s2']]], 'sentinel_hosts entries must be strings, array given.'],
             'another Sentinel setting without sentinel_hosts' => [

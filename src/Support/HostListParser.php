@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tgi\LaravelPhpRedisSentinel\Support;
 
+use SensitiveParameter;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 
 /**
@@ -26,10 +27,21 @@ readonly class HostListParser
      *
      * @param  string|array<array-key, scalar|null>  $hosts
      * @return list<array{0: string, 1: int}>
+     *
+     * @throws SentinelConfigurationException When an entry is malformed or looks like a URL.
      */
-    public function parseHosts(string|array $hosts): array
+    public function parseHosts(#[SensitiveParameter] string|array $hosts): array
     {
         $segments = is_array($hosts) ? $hosts : explode(',', $hosts);
+
+        // Before any entry is parsed: a comma splits a password over two of them, and the errors below repeat an entry.
+        if (preg_match('~://|[@?=]~', implode(',', $segments)) === 1) {
+            throw new SentinelConfigurationException(
+                "{$this->source} takes only host or host:port, without a scheme, credentials or options: for TLS set"
+                .' sentinel_scheme to tls, and for credentials sentinel_username and sentinel_password.'
+                .' The entry is not repeated here, as it may hold a password.'
+            );
+        }
 
         $parsed = [];
 
