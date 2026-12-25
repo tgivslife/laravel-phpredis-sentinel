@@ -8,6 +8,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Redis;
 use RedisException;
+use ReflectionClassConstant;
+use ReflectionMethod;
 use ReflectionProperty;
 use RuntimeException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
@@ -1343,7 +1345,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, list<mixed>, float, mixed, mixed}>
+     * @return array<string, array{string, array<array-key, mixed>, float, mixed, mixed}>
      */
     public static function blockingPops(): array
     {
@@ -1361,14 +1363,22 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             'a numeric-string timeout' => ['brpoplpush', ['src', 'dst', '3'], 5.0, false, false],
             'a timeout too long to measure' => ['blpop', [['q'], PHP_INT_MAX], 2_147_483_649.0, [], null],
             'an infinite timeout' => ['brpoplpush', ['src', 'dst', INF], 2_147_483_649.0, false, false],
+            'blpop, named' => ['blpop', ['timeout_or_key' => 3, 'key_or_keys' => ['q']], 5.0, [], null],
+            'brpop, named' => ['brpop', ['timeout_or_key' => 3, 'key_or_keys' => ['q']], 5.0, [], null],
+            'bzpopmin, named' => ['bzpopmin', ['timeout_or_key' => 3, 'key' => ['z']], 5.0, [], []],
+            'bzpopmax, named' => ['bzpopmax', ['timeout_or_key' => 3, 'key' => ['z']], 5.0, [], []],
+            'brpoplpush, named' => ['brpoplpush', ['src', 'dst', 'timeout' => 3], 5.0, false, false],
+            'blmove, named' => ['blmove', ['src', 'dst', 'LEFT', 'RIGHT', 'timeout' => 3], 5.0, false, false],
+            'blmpop, named' => ['blmpop', ['keys' => ['q'], 'from' => 'LEFT', 'timeout' => 3], 5.0, false, false],
+            'bzmpop, named' => ['bzmpop', ['timeout' => 3, 'keys' => ['z'], 'from' => 'MIN'], 5.0, false, false],
         ];
     }
 
     /**
      * Each pop in the table, called the way an application would (Laravel's blpop()/brpop(), __call for the rest):
-     * its timeout is found in its own position, and an empty reply comes back as a normal result.
+     * its timeout is found in its own position or by its name, and an empty reply comes back as a normal result.
      *
-     * @param  list<mixed>  $arguments
+     * @param  array<array-key, mixed>  $arguments
      */
     #[DataProvider('blockingPops')]
     public function test_every_blocking_pop_reads_under_its_own_timeout(
@@ -1385,6 +1395,21 @@ final class PhpRedisSentinelConnectionTest extends TestCase
         $this->assertSame($result, $connection->{$method}(...$arguments));
         $this->assertSame([$method, $arguments, $readTimeout], $client->calls[0]);
         $this->assertSame([], $refreshes, 'an empty wait is not a failover');
+    }
+
+    /**
+     * A name phpredis changes would no longer be found, and the pop be cut off at the read timeout.
+     */
+    public function test_the_timeouts_are_looked_up_by_phpredis_own_names(): void
+    {
+        /** @var array<string, array{int, string}> $timeouts */
+        $timeouts = (new ReflectionClassConstant(PhpRedisSentinelConnection::class, 'BLOCKING_TIMEOUTS'))->getValue();
+
+        foreach ($timeouts as $method => [$position, $name]) {
+            $parameters = (new ReflectionMethod(Redis::class, $method))->getParameters();
+
+            $this->assertSame($name, $parameters[$position === -1 ? 1 : $position]->getName(), $method);
+        }
     }
 
     /**
@@ -1695,7 +1720,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, list<mixed>, list<mixed>, mixed}>
+     * @return array<string, array{string, array<array-key, mixed>, array<array-key, mixed>, mixed}>
      */
     public static function popsWithoutATimeout(): array
     {
@@ -1711,14 +1736,16 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             'bzmpop' => ['bzmpop', [0, ['z'], 'MIN', 1], [2.0, ['z'], 'MIN', 1], false],
             'a float 0' => ['blpop', [['q'], 0.0], [['q'], 2.0], []],
             'a numeric-string 0, where phpredis takes one' => ['brpoplpush', ['src', 'dst', '0'], ['src', 'dst', 2.0], false],
+            'a named 0' => ['blmove', ['src', 'dst', 'LEFT', 'RIGHT', 'timeout' => 0], ['src', 'dst', 'LEFT', 'RIGHT', 'timeout' => 2.0], false],
+            'a named 0 before the keys' => ['blpop', ['timeout_or_key' => 0, 'key_or_keys' => ['q']], ['timeout_or_key' => 2.0, 'key_or_keys' => ['q']], []],
         ];
     }
 
     /**
-     * Each pop in the table gets its slice in its own timeout position, and loops on its own empty reply.
+     * Each pop in the table gets its slice where its own timeout was, and loops on its own empty reply.
      *
-     * @param  list<mixed>  $arguments
-     * @param  list<mixed>  $slice
+     * @param  array<array-key, mixed>  $arguments
+     * @param  array<array-key, mixed>  $slice
      */
     #[DataProvider('popsWithoutATimeout')]
     public function test_every_blocking_pop_without_a_timeout_waits_in_slices(

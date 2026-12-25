@@ -20,19 +20,20 @@ use Tgi\LaravelPhpRedisSentinel\Support\ReadTimeout;
 trait RunsBlockingPops
 {
     /**
-     * The blocking pops, and the argument each takes its timeout in: an index, or -1 for the last argument.
+     * The blocking pops, and the argument each takes its timeout in: an index, or -1 for the last argument, and
+     * phpredis's name for it, which a call with named arguments passes it under.
      *
-     * @var array<string, int>
+     * @var array<string, array{int, string}>
      */
-    protected const array BLOCKING_TIMEOUT_POSITIONS = [
-        'blmove' => 4,
-        'blmpop' => 0,
-        'blpop' => -1,
-        'brpop' => -1,
-        'brpoplpush' => 2,
-        'bzmpop' => 0,
-        'bzpopmax' => -1,
-        'bzpopmin' => -1,
+    protected const array BLOCKING_TIMEOUTS = [
+        'blmove' => [4, 'timeout'],
+        'blmpop' => [0, 'timeout'],
+        'blpop' => [-1, 'timeout_or_key'],
+        'brpop' => [-1, 'timeout_or_key'],
+        'brpoplpush' => [2, 'timeout'],
+        'bzmpop' => [0, 'timeout'],
+        'bzpopmax' => [-1, 'timeout_or_key'],
+        'bzpopmin' => [-1, 'timeout_or_key'],
     ];
 
     /**
@@ -53,13 +54,18 @@ trait RunsBlockingPops
      */
     protected function blockingTimeout(string $method, array $parameters): ?array
     {
-        $position = static::BLOCKING_TIMEOUT_POSITIONS[strtolower($method)] ?? null;
+        $argument = static::BLOCKING_TIMEOUTS[strtolower($method)] ?? null;
 
-        if ($position === null || $parameters === []) {
+        if ($argument === null || $parameters === []) {
             return null;
         }
 
-        $key = $position === -1 ? array_key_last($parameters) : $position;
+        [$position, $name] = $argument;
+        $key = match (true) {
+            array_key_exists($name, $parameters) => $name,
+            $position === -1 => array_key_last($parameters),
+            default => $position,
+        };
         $timeout = $parameters[$key] ?? null;
 
         if (is_int($timeout) || is_float($timeout) || ($position !== -1 && is_numeric($timeout))) {

@@ -204,7 +204,7 @@ A blocking pop waits longer than the read timeout by design. One with a timeout 
 
 **Hidden errors.** phpredis throws some error replies (`READONLY`, `UNBLOCKED`) for `brpoplpush` and `blmove`, and returns the rest as false. For the other six pops it returns them all as an empty reply, with the text only in `getLastError()`. Among them are `READONLY` from a node that is no longer the master, and `UNBLOCKED … instance state changed` from a master that was demoted by a plain `REPLICAOF`. Those that mean a failover are raised and retried. Any other, such as `WRONGTYPE`, stays an empty reply, as in Laravel. The text outlives later commands, so it is cleared before each pop.
 
-A numeric string as the timeout counts only where phpredis takes one: `brpoplpush`, `blmove`, `blmpop` and `bzmpop` wait it out, and the others refuse it at once.
+The timeout is found by its position, or by phpredis's name for it in a call with named arguments, such as `blmove(..., timeout: 5)`. A numeric string counts only where phpredis takes one: `brpoplpush`, `blmove`, `blmpop` and `bzmpop` wait it out, and the others refuse it at once.
 
 ## Subscriptions
 
