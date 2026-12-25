@@ -75,7 +75,7 @@ REDIS_SENTINEL_HOSTS=10.0.0.1:26379,10.0.0.2:26379,10.0.0.3:26379
 - **Every connection needs the keys.** Laravel uses `default` and `cache` out of the box. Connections without `sentinel_hosts`, and Redis Clusters, work exactly as before.
 - **List every sentinel, each once.** An open connection moves to a new master once more than half of the listed sentinels name it. One listed by name and again by IP address counts twice.
 - **The client has to be `phpredis`.** A `sentinel_` key under another client is refused, and so is one in a place where the package doesn't read it.
-- **The master's address has to be reachable.** The sentinels hand out the address they know the master by, which can be an internal one in Docker or Kubernetes.
+- **The master's address has to be reachable.** The sentinels hand out the address they know the master by, which can be an internal one in Docker or Kubernetes. If a connection can't reach it, the error names it.
 
 A connection with a `sentinel_hosts` key is always a Sentinel connection: an empty value is an error, not a standalone connection. If some environments have no Sentinel, leave the key out there:
 

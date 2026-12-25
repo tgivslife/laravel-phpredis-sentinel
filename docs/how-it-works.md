@@ -49,7 +49,7 @@ All settings are read and checked before anything is contacted. After that, open
 
 `MasterResolver` asks the configured sentinels in order. The next one is asked only when another address is needed, and the search stops at the first node that can be used, so most often one sentinel is asked. A sentinel that was cut off during a failover goes on naming the old master, and the next one may know better.
 
-A sentinel that doesn't answer, or doesn't know the service, is skipped. When none names a master, the error lists every host that was tried, and records whether any of them answered. That tells an election, which is worth a retry, from an outage, which is not. Under a deadline, each sentinel gets at most the time that is left, and the rest are listed as not tried.
+A sentinel that doesn't answer, or doesn't know the service, is skipped. When none names a master, the error lists every host that was tried, and records whether any of them answered. That tells an election, which is worth a retry, from an outage, which is not. When they name one that can't be used, the error has its address: it is in no setting, and phpredis doesn't say where a connect failed. Under a deadline, each sentinel gets at most the time that is left, and the rest are listed as not tried.
 
 **A sentinel that hangs should cost little.** Each one gets a fifth of `sentinel_timeout` at first, and all of it only if no usable master is found and at least half have not answered by then. A short timeout alone would fail a connection whenever all of them stall for a moment, since no answer at all isn't retried. And if only one answers, it may be the one that is wrong. One that did not answer is asked last from then on, by every lookup and check of the process with the same settings. Under php-fpm that lasts for one request, as there is nothing the processes share.
 
@@ -96,6 +96,8 @@ A failure is retried when its message contains one of the fragments in `Sentinel
 | `actively refused`, `did not properly respond` | Windows, for a refused and an unanswered connect |
 | `connection timed out`, `operation timed out` | An unanswered connect on glibc (Debian) and on musl (Alpine) |
 | `no route to host`, `host is unreachable` | An unreachable host, on glibc and on musl |
+| `network is unreachable`, `network unreachable` | An address without a route to it, on glibc and on musl, such as an internal one that a sentinel hands out |
+| `cannot assign requested address`, `address not available` | An IPv6 address where IPv6 is turned off, or no local port left to connect from, on glibc and on musl |
 | `handshake timed out` | PHP, for a server that accepts a TLS connection and then hangs |
 | `bytes failed with errno=` | PHP, for a send that failed, whatever the cause. A server does not run a command it got half of |
 | `:bad length` | OpenSSL, for a send on a TLS socket where a longer one was cut off, which PHP did not report |
@@ -114,7 +116,7 @@ phpredis reports some failed sends as a PHP notice, which Laravel's error handle
 The package's own errors about Redis and the sentinels are `RedisException`s. Laravel's `command()` declares that type, and callers guard their Redis work with it.
 
 - **`SentinelFailoverException`**: the retry budget was spent, or a write may have run and is not sent again. The message says which, and `previous` holds the last failure. There is no previous when the budget was spent before any attempt failed, for example on rebuilding a client. If that rebuild found no sentinel answering, its error is the previous.
-- **`SentinelDiscoveryException`**: no usable master was found. `$anySentinelAnswered` tells the two cases apart. If no sentinel answered, the whole fleet is unreachable and a retry changes nothing, so it fails at once. If one did, an election is under way, a replica is still being promoted, or time ran out during setup, and it is retried.
+- **`SentinelDiscoveryException`**: no usable master was found. `$anySentinelAnswered` tells the two cases apart. If no sentinel answered, the whole fleet is unreachable and a retry changes nothing, so it fails at once. If one did, an election is under way, the node it names can't be reached or is still being promoted, or time ran out during setup, and it is retried.
 - **`SentinelConfigurationException`**: a setting cannot be used. It is an `InvalidArgumentException`, as Laravel's `RedisManager` throws for a connection that is not configured. It is never a `RedisException`: the retry loop goes by the message, and a message that quotes a host named `socket.internal` would read like a failover.
 
 ## Running a command

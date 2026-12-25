@@ -214,14 +214,16 @@ class MasterResolver
     }
 
     /**
-     * What an attempt fails with when no node the sentinels name can be used: the node's own failure when they name
-     * one, otherwise an exception that names each node with its failure.
+     * What an attempt fails with when no node the sentinels name can be used: an exception that names each node with
+     * its failure, or the only node's own failure if that names it.
+     *
+     * phpredis does not say where a connect failed, and the address is in no setting.
      *
      * @param  list<array{0: string, 1: Throwable}>  $failures  Each node's address and failure.
      */
     public static function unusable(string $service, array $failures): Throwable
     {
-        if (count($failures) === 1) {
+        if (count($failures) === 1 && str_contains($failures[0][1]->getMessage(), $failures[0][0])) {
             return $failures[0][1];
         }
 

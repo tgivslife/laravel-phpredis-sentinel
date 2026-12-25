@@ -71,6 +71,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
      * @param  list<string>  $wrongPasswordHosts  Hosts that refuse the password.
      * @param  int  $databases  How many databases every data node has.
      * @param  LoggerInterface|null  $logger  The application's logger; null for one that keeps every record.
+     * @param  array<string, string>  $connectErrors  host => what phpredis says when it cannot connect to it.
      */
     private function connector(
         array $sentinels,
@@ -84,6 +85,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         array $wrongPasswordHosts = [],
         int $databases = 16,
         ?LoggerInterface $logger = null,
+        array $connectErrors = [],
     ): PhpRedisSentinelConnector {
         $sentinelClient = function (string $host, int $port, array $config) use ($sentinels): RedisSentinel {
             $this->discoveries++;
@@ -105,6 +107,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
 
         $dataClient = function (array $config) use (
             $deadMasters, $replicaHosts, $deadConnectMs, $noInfoHosts, $infoErrorHosts, $buildMs, $commandMs, $wrongPasswordHosts, $databases,
+            $connectErrors,
         ): Redis {
             $this->clientHosts[] = "{$config['host']}:{$config['port']}";
             $this->clientConfigs[] = $config;
@@ -114,6 +117,10 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                 $this->clock->advance($deadConnectMs);
 
                 throw new RedisException("read error on connection to {$config['host']}:{$config['port']}");
+            }
+
+            if (isset($connectErrors[$config['host']])) {
+                throw new RedisException($connectErrors[$config['host']]);
             }
 
             if (in_array($config['host'], $wrongPasswordHosts, true)) {
@@ -1174,6 +1181,27 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             );
             $this->assertCount(1, $this->logger->warnings());
             $this->assertSame(4, $this->discoveries);
+        }
+    }
+
+    /**
+     * phpredis does not say where a connect failed, and the address comes from the sentinels, so no setting has it.
+     */
+    public function test_a_master_that_cannot_be_reached_is_named_in_the_failure_and_in_the_log(): void
+    {
+        $connector = $this->connector(
+            ['s1:26379' => static fn (): array => ['10.0.0.7', '6379']],
+            connectErrors: ['10.0.0.7' => 'Connection timed out'],
+        );
+        $reason = 'No Redis master the sentinels name for service [orders] can be used: 10.0.0.7:6379 (Connection timed out)';
+
+        try {
+            $connector->connect(['sentinel_service' => 'orders'] + $this->config('s1:26379', ['retry_attempts' => 1]), []);
+            $this->fail('Expected the master to be out of reach.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertStringEndsWith(": {$reason}", $exception->getMessage());
+            $this->assertCount(1, $this->logger->warnings());
+            $this->assertStringEndsWith(": {$reason}", $this->logger->warnings()[0]);
         }
     }
 

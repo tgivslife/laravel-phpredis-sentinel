@@ -220,6 +220,10 @@ final class SentinelRetryPolicyTest extends TestCase
             'unanswered connect on musl' => 'Operation timed out',
             'unreachable host on glibc' => 'No route to host',
             'unreachable host on musl' => 'Host is unreachable',
+            'address without a route on glibc' => 'Network is unreachable',
+            'address without a route on musl' => 'Network unreachable',
+            'IPv6 address without IPv6, or no local port left, on glibc' => 'Cannot assign requested address',
+            'IPv6 address without IPv6, or no local port left, on musl' => 'Address not available',
             // Windows words a refused and an unanswered connect its own way (phpredis 6.3, Windows 11).
             'refused connect on Windows' => 'No connection could be made because the target machine actively refused it',
             'unanswered connect on Windows' => 'A connection attempt failed because the connected party did not properly '
