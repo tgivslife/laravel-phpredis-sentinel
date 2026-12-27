@@ -230,12 +230,7 @@ final class HorizonApplication
         $processes = [];
 
         foreach (glob('/proc/[0-9]*') ?: [] as $process) {
-            // One that ended meanwhile cannot be read, and a defunct one has no working directory.
-            if (@readlink("{$process}/cwd") !== self::PATH) {
-                continue;
-            }
-
-            $command = str_replace("\0", ' ', (string) @file_get_contents("{$process}/cmdline"));
+            $command = self::command($process);
 
             if (str_contains($command, ' artisan horizon')) {
                 $processes[(int) basename($process)] = $command;
@@ -243,6 +238,26 @@ final class HorizonApplication
         }
 
         return $processes;
+    }
+
+    /**
+     * The command line of a process in the application's directory, given its directory in /proc; empty for any other.
+     *
+     * Horizon starts each process through a shell that PHP then replaces, and its command line is empty for a moment
+     * in between. So an empty one is read again, or a process that runs would be missing from the list.
+     */
+    private static function command(string $process): string
+    {
+        do {
+            // One that ended meanwhile cannot be read, and a defunct one has no working directory.
+            if (@readlink("{$process}/cwd") !== self::PATH) {
+                return '';
+            }
+
+            $command = (string) @file_get_contents("{$process}/cmdline");
+        } while ($command === '');
+
+        return str_replace("\0", ' ', $command);
     }
 
     /**
