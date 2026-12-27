@@ -212,7 +212,8 @@ class SentinelRetryPolicy
             return false;
         }
 
-        if ($exception instanceof MasterMovedException) {
+        // Whatever their message says, which for a write refused with NOREPLICAS names no failover.
+        if ($exception instanceof MasterMovedException || $exception instanceof MayHaveRunException) {
             return true;
         }
 

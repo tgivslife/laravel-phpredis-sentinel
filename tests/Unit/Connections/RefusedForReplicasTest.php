@@ -156,6 +156,30 @@ final class RefusedForReplicasTest extends TestCase
         $this->assertSame(['set'], $replacement->sent());
     }
 
+    /**
+     * It is not sent again, as part of it has run, and ends like any other write that may have run. The connection does
+     * not stay on the old master, which would answer the next reads.
+     */
+    public function test_a_pipeline_that_ran_in_part_before_the_refusal_is_raised_as_the_failover_and_the_next_operation_moves(): void
+    {
+        $client = new LosingClient($failure = new RedisException(self::REFUSAL), 'exec', errorReply: true, received: 4);
+        $replacement = new LosingClient(null);
+        $connection = $this->connection($client, $replacement);
+
+        $thrown = $this->thrownBy(static fn () => $connection->pipeline(static function (object $pipeline): void {
+            $pipeline->get('k');
+            $pipeline->set('k', 'v');
+        }));
+
+        $this->assertInstanceOf(SentinelFailoverException::class, $thrown);
+        $this->assertStringContainsString('pipeline may have run, so it was not sent again: '.self::REFUSAL, $thrown->getMessage());
+        $this->assertSame($failure, $thrown->getPrevious()?->getPrevious());
+        $this->assertSame([], $this->logger->warnings(), 'not retried');
+
+        $connection->get('k');
+        $this->assertSame(['get'], $replacement->sent());
+    }
+
     public function test_another_refusal_does_not_ask_the_sentinels(): void
     {
         $client = new LosingClient($failure = new RedisException('OOM command not allowed when used memory > maxmemory.'), 'set', errorReply: true);
