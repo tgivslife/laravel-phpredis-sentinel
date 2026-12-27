@@ -7,6 +7,8 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 use Closure;
 use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Redis\RedisManager;
+use LogicException;
+use PHPUnit\Framework\Attributes\Group;
 use Redis;
 use RedisException;
 use ReflectionClass;
@@ -69,6 +71,91 @@ final class AuthenticationTest extends IntegrationTestCase
     }
 
     /**
+     * The README's list is complete: Redis logs every command it refuses, and here it refuses none.
+     *
+     * Each step makes the package or phpredis send one of them, but for PING, which the package seldom sends.
+     */
+    #[Group('failover')]
+    public function test_a_data_node_user_with_only_the_documented_commands_follows_a_failover(): void
+    {
+        $readme = (string) file_get_contents(dirname(__DIR__, 2).'/README.md');
+        $this->assertSame(1, preg_match('/^ACL SETUSER laravel (\+info [^\r\n]+)/m', $readme, $documented));
+
+        $nodes = [Servers::MASTER, ...Servers::REPLICAS];
+        $rules = ['on', '>app-secret', '~*', '&news', ...explode(' ', $documented[1])];
+        $ownCommands = ['+set', '+incr', '+watch', '+multi', '+eval', '+client|id', '+subscribe', '+psubscribe'];
+
+        $this->withAclUser($nodes, 'app', [...$rules, ...$ownCommands], function () use ($nodes): void {
+            foreach ($nodes as $port) {
+                $this->assertTrue(Servers::node($port)->rawCommand('ACL', 'LOG', 'RESET'));
+            }
+
+            $settings = ['username' => 'app', 'password' => 'app-secret', 'database' => 1, 'name' => 'worker', 'persistent' => true];
+            $connection = $this->sentinelConnection($settings);
+            $socket = $connection->client()->client('id');
+
+            // ECHO: phpredis checks a persistent socket before it uses it again.
+            $this->application()->make('redis')->purge('default');
+            $connection = null;
+            gc_collect_cycles();
+            $connection = $this->sentinelConnection($settings);
+            $this->assertSame($socket, $connection->client()->client('id'), 'the socket is used again');
+
+            // DISCARD
+            try {
+                $connection->transaction(static function (Redis $transaction): never {
+                    $transaction->incr('runs');
+
+                    throw new LogicException('from the callback');
+                });
+                $this->fail('Expected the exception of the callback.');
+            } catch (LogicException $exception) {
+                $this->assertSame('from the callback', $exception->getMessage());
+            }
+
+            // UNWATCH
+            $connection->watch('key');
+
+            try {
+                $connection->eval("return redis.error_reply('READONLY from the script')", 0);
+                $this->fail('Expected the error of the script.');
+            } catch (RedisException $exception) {
+                $this->assertSame('READONLY from the script', $exception->getMessage());
+            }
+
+            // UNSUBSCRIBE and PUNSUBSCRIBE: a subscription that gets no message for a while starts over. A connection
+            // with a name does that on a new client, which has nothing to unsubscribe from.
+            $listener = $this->sentinelConnection([
+                'username' => 'app', 'password' => 'app-secret', 'sentinel_check_interval' => 1000, 'sentinel_subscription_timeout' => 0.3,
+            ]);
+
+            foreach (['subscribe' => 'unsubscribe', 'psubscribe' => 'punsubscribe'] as $subscribe => $unsubscribe) {
+                $publisher = $this->inBackground('usleep(800_000); while ($redis->publish("news", "late") === 0) { usleep(10_000); }');
+                $received = [];
+
+                $listener->{$subscribe}('news', static function (string $message) use ($listener, $unsubscribe, &$received): void {
+                    $received[] = $message;
+                    $listener->{$unsubscribe}('news');
+                });
+
+                $this->assertSame(['late'], $received, $subscribe);
+                $this->assertBackgroundSucceeded($publisher);
+            }
+
+            // INFO, and AUTH, SELECT and CLIENT SETNAME again, on the new master.
+            $this->assertTrue($connection->set('key', 'before'));
+            $master = Servers::failover();
+            Servers::waitUntil(static fn (): bool => Servers::role(Servers::MASTER) === 'slave', 30, 'the old master to be demoted');
+            $this->assertTrue($connection->set('key', 'after'));
+            $this->assertSame($master, $connection->client()->getPort());
+
+            foreach ($nodes as $port) {
+                $this->assertSame([], Servers::node($port)->rawCommand('ACL', 'LOG'), "refused by the node on port {$port}");
+            }
+        });
+    }
+
+    /**
      * The refusal quotes the user's name, which here reads like the error of a demoted master.
      */
     public function test_a_refusal_that_quotes_a_user_named_readonly_is_raised_without_a_retry(): void
@@ -118,6 +205,38 @@ final class AuthenticationTest extends IntegrationTestCase
 
             $this->assertTrue($connection->set('key', 'value'));
             $this->assertSame('value', $connection->get('key'));
+            $this->assertSame([], $this->logger->warnings());
+        });
+    }
+
+    /**
+     * phpredis keeps the channels of a subscription that has ended, so the next one unsubscribes from them first. With
+     * the refusal ignored, that one would end at once, and Redis would refuse the connection's next commands.
+     */
+    public function test_a_refusal_to_unsubscribe_is_raised_by_the_next_subscription_and_the_connection_works_on(): void
+    {
+        $rules = [...self::APP_USER, '-unsubscribe', '-punsubscribe'];
+
+        $this->withAclUser([Servers::MASTER], 'app', $rules, function (): void {
+            foreach (['subscribe' => 'unsubscribe', 'psubscribe' => 'punsubscribe'] as $subscribe => $unsubscribe) {
+                $connection = $this->sentinelConnection(['username' => 'app', 'password' => 'app-secret']);
+                $listen = static fn () => $connection->{$subscribe}('news', static fn () => $connection->{$unsubscribe}('news'));
+
+                $publisher = $this->inBackground('while ($redis->publish("news", "once") === 0) { usleep(10_000); }');
+                $listen();
+                $this->assertBackgroundSucceeded($publisher);
+
+                try {
+                    $listen();
+                    $this->fail("Expected {$unsubscribe} to be refused.");
+                } catch (RedisException $exception) {
+                    $this->assertSame("NOPERM User app has no permissions to run the '{$unsubscribe}' command", $exception->getMessage());
+                }
+
+                $this->assertTrue($connection->set('key', $subscribe));
+                $this->assertSame($subscribe, $connection->get('key'));
+            }
+
             $this->assertSame([], $this->logger->warnings());
         });
     }

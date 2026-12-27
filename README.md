@@ -136,7 +136,17 @@ On the sentinels, an ACL user for the package needs one command:
 ACL SETUSER laravel on >secret +sentinel|get-master-addr-by-name
 ```
 
-On the data nodes, the user needs `INFO`, `PING` and `SELECT` besides what your application runs. If the data nodes require a password, the sentinels need it too (`sentinel auth-pass`).
+On the data nodes, the user needs these commands besides what your application runs:
+
+```
+ACL SETUSER laravel +info +ping +select +discard +unwatch +client|setname +echo +unsubscribe +punsubscribe
+```
+
+- Without `INFO`, the connection works until a failover, and then can't move to the new master.
+- `DISCARD` is for transactions, `UNWATCH` for `watch()`, `CLIENT SETNAME` for a connection with a `name`, `ECHO` for a `persistent` one, and `UNSUBSCRIBE` and `PUNSUBSCRIBE` for subscriptions. Leave out what you don't use.
+- `evalsha()` needs `EVAL`, as the package sends the script itself.
+
+Redis doesn't replicate its users, so give every data node the same one, replicas included. If the data nodes require a password, the sentinels need it too (`sentinel auth-pass`).
 
 ### TLS
 

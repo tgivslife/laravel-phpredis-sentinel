@@ -109,6 +109,44 @@ final class SubscriptionHandlerTest extends TestCase
     }
 
     /**
+     * phpredis only answers false and keeps the channel, and the next subscription would end before it began.
+     *
+     * @param  Closure(PhpRedisSentinelConnection, Closure): void  $subscribe
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $unsubscribe
+     */
+    #[DataProvider('subscriptions')]
+    public function test_a_refusal_to_unsubscribe_is_raised_until_redis_allows_it(
+        Closure $subscribe,
+        Closure $unsubscribe,
+        string $subscribed,
+        string $unsubscribed,
+    ): void {
+        $client = $this->client();
+        $connection = $this->connection($client, $this->client());
+        $handler = function (string $message) use ($connection, $unsubscribe): void {
+            $this->handled[] = $message;
+            $unsubscribe($connection);
+        };
+        $this->thrownBy(fn () => $subscribe($connection, static fn () => throw new LogicException('A bug.')));
+
+        $client->unsubscribing = self::NO_PERMISSION;
+
+        foreach (['the first', 'the second'] as $attempt) {
+            $exception = $this->thrownBy(fn () => $subscribe($connection, $handler));
+            $this->assertInstanceOf(RedisException::class, $exception, $attempt);
+            $this->assertSame(self::NO_PERMISSION, $exception->getMessage());
+        }
+
+        $client->unsubscribing = null;
+        $subscribe($connection, $handler);
+
+        $this->assertSame(['one'], $this->handled);
+        $this->assertSame([$subscribed, $unsubscribed, $unsubscribed, $unsubscribed, $subscribed, $unsubscribed], $client->calls);
+        $this->assertSame(0, $this->rediscoveries);
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
      * The close loses the name, as any reconnect does.
      */
     public function test_after_an_exception_a_connection_that_names_its_clients_goes_on_with_a_new_one(): void
@@ -679,6 +717,11 @@ final class SubscriptionHandlerTest extends TestCase
             public string $prefix = '';
 
             /**
+             * The error reply to UNSUBSCRIBE and PUNSUBSCRIBE, or null to accept them.
+             */
+            public ?string $unsubscribing = null;
+
+            /**
              * Whether the server has the subscription, on the socket it was made on.
              */
             private bool $listening = false;
@@ -868,6 +911,12 @@ final class SubscriptionHandlerTest extends TestCase
              */
             private function endSubscriptions(array $channels): bool
             {
+                if ($this->unsubscribing !== null) {
+                    $this->lastError = $this->unsubscribing;
+
+                    return false;
+                }
+
                 array_push($this->unread, ...$channels);
                 $read = array_splice($this->unread, 0, count($channels));
                 $this->subscriptions = array_values(array_diff($this->subscriptions, $read));

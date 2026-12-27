@@ -6,6 +6,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Connections;
 
 use Closure;
 use Redis;
+use RedisException;
 
 /**
  * The channels, or patterns, of one subscribe() or psubscribe() call, and those its callback has left since.
@@ -101,10 +102,19 @@ class Subscription
 
     /**
      * Unsubscribe the client from every channel phpredis may still have, on a socket with nothing left to read.
+     *
+     * If Redis refuses, phpredis only answers false and keeps them, and would end the next subscription at once.
+     *
+     * @throws RedisException When Redis refuses, for want of a permission.
      */
     public function clear(): void
     {
-        $this->client->{$this->patterns ? 'punsubscribe' : 'unsubscribe'}($this->channels);
+        $this->client->clearLastError();
+        $cleared = $this->client->{$this->patterns ? 'punsubscribe' : 'unsubscribe'}($this->channels);
+
+        if ($cleared === false && ($refusal = $this->client->getLastError()) !== null) {
+            throw new RedisException($refusal);
+        }
     }
 
     /**

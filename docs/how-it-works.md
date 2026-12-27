@@ -230,7 +230,7 @@ A subscription goes on through a failover, as long as its retries last until the
 
 **A callback that unsubscribes on `client()`** while more messages are on their way ends the subscription with replies unread, and maybe with a channel left. A `PING` finds them, and the client is closed.
 
-**Channels left behind.** phpredis keeps the channels of a subscription that failed. While it has any, subscribing only adds to them and returns at once, as if the subscription had ended. So a client that is still in use is unsubscribed from them first.
+**Channels left behind.** phpredis keeps the channels of a subscription that failed. While it has any, subscribing only adds to them and returns at once, as if the subscription had ended. So a client that is still in use is unsubscribed from them first. If Redis refuses that, for want of a permission, the refusal is raised.
 
 ## Settings
 
