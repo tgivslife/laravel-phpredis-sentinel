@@ -19,15 +19,15 @@ This page describes what your application sees while the master changes, and wha
 
 You start one with `SENTINEL FAILOVER`, for example to update a server. Redis then keeps the old master writable for about 11 seconds. It accepts your commands, and drops what they wrote once it has become a replica.
 
-So an open connection asks the sentinels every `sentinel_check_interval`, a second by default, and moves as soon as more than half of them name the new master. In a test with one connection that wrote every 5 ms:
+So an open connection asks the sentinels every `sentinel_check_interval`, a second by default, and moves as soon as more than half of them name the new master. In a test with one connection that wrote every 5 ms, repeated on Redis 7.4 and 8:
 
 | | With the check | Without it |
 | --- | --- | --- |
-| The connection moved after | 1.6 to 1.8 s | about 12 s |
-| Writes lost | about 200 | about 2,100 |
+| The connection moved after | 1.2 to 2.2 s | about 12 s |
+| Writes lost | 150 to 380 | about 2,100 |
 | Commands that failed | 0 | 0 |
 
-A shorter interval helps little, because the sentinels themselves can take more than a second to agree.
+A shorter interval helps little, because the sentinels themselves take about a second to agree: with `250`, the connection moved after 1.1 to 1.4 s and lost 170 to 220 writes. A longer one costs more: with `5000`, it took up to 6 s and lost up to 1,100.
 
 Until it moves, a connection also **reads** from the old master. It can see a value that the new master no longer has, and miss one that only the new master has. Code that reads a value and writes back a new one can carry the old state over.
 
