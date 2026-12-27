@@ -33,7 +33,7 @@ When `database.redis.client` is not `phpredis`, the package's connector never ru
 
 ## Opening a connection
 
-All settings are read and checked before anything is contacted. After that, opening the connection runs in the retry loop like any command: php-fpm reconnects on every request, so a request that arrives during an election fails while connecting and never reaches a command.
+The [settings](#settings) are checked before anything is contacted. After that, opening the connection runs in the retry loop like any command: php-fpm reconnects on every request, so a request that arrives during an election fails while connecting and never reaches a command.
 
 **The client.** It is built by Laravel's own `createClient()`, so authentication, database, prefix and client options work as on a standalone connection. Three settings are held back, and the connector sends their commands itself: AUTH, SELECT and CLIENT SETNAME. That way each one waits at most as long as the deadline has left. The rules are copied from `createClient()`, and the replies are ignored, as Laravel ignores them, except for a `SELECT` that Redis refuses: see [Settings](#settings). The commands are sent after the local options are set rather than among them, which changes nothing: their arguments are never serialized, compressed or prefixed.
 
@@ -236,7 +236,7 @@ A subscription goes on through a failover, as long as its retries last until the
 
 ## Settings
 
-Every setting is read in `ConnectionSettings`, and all of them before anything is contacted, so a bad value fails when the connection is made and not at a failover. A scalar is cast as PHP casts it, unless a setting has a stricter rule.
+The package's own settings, the timeouts, `database` and the credentials are read before anything is contacted, so a bad value fails when the connection is made and not at a failover. A scalar is cast as PHP casts it, unless a setting has a stricter rule. Laravel's other settings, such as `name` and `prefix`, are passed on unchecked.
 
 - **Units.** Socket waits are seconds and may be fractional, as phpredis takes them. The retry settings and the check interval are whole milliseconds, like phpredis's `retry_interval` and Sentinel's own settings. A fraction is refused rather than cut: `retry_delay => 0.5`, meant as seconds, would otherwise be 0 ms.
 - **Timeouts have to be positive.** phpredis gives 0 and negative values meanings of its own: `default_socket_timeout`, 60 seconds by default, or no limit. A sentinel that accepts the connection and never answers would stall discovery that long.
@@ -244,6 +244,7 @@ Every setting is read in `ConnectionSettings`, and all of them before anything i
 - **Neither belongs in `options`,** where the package does not read them. `retry_interval` is the exception, as Laravel reads it there too.
 - **`command_retries`** is not read inside `options`, as on Laravel's standalone connections. It does not limit the other retries, which `retry_attempts` does.
 - **`database`** has to be a whole number, and one that Redis has. Laravel casts `'abc'` to 0, and ignores it when Redis refuses the database. The connection then stays on database 0, or on the one that a pooled socket was left on. With `REDIS_CACHE_DB=16` on a server with the usual 16 databases, `cache:clear` would empty database 0, and the queue with it. A blank value is refused too.
+- **`sentinel_service`** must not be empty, as a blank line in an env file makes it. No sentinel would know the master, and the error would come only once the retries have run out.
 - **`sentinel_username`** must not hold whitespace. Redis refuses such a username, so it could never authenticate, and a stray space from an env file would fail every sentinel.
 
 **Host lists.** An IPv6 address holds colons of its own, so a port after one needs brackets: `[fd00::1]:26379`. Without brackets, an entry with several colons has to be an IPv6 address on the default port. Anything else, such as a doubled port, is a typo: split at its last colon, `fd00::1` would become host `fd00:` on port 1. Inside brackets, an entry with a colon has to be an IPv6 address too, so a port inside them is refused. One without a colon is a host name. The brackets are stripped, since phpredis adds them back. A bad port is refused rather than replaced by the default, which would turn a wrong port into an unreachable host much later.

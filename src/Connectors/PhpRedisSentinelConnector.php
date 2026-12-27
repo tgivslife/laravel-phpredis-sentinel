@@ -171,7 +171,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
             $formattedOptions['prefix'] = $config['prefix'];
         }
 
-        $service = ConnectionSettings::string($config, 'sentinel_service', 'mymaster');
+        $service = ConnectionSettings::sentinelService($config);
         $hosts = $this->sentinelClients->parseHosts(ConnectionSettings::hostList($config));
         $sentinelTimeout = ConnectionSettings::sentinelTimeout($config);
         $checkInterval = ConnectionSettings::wholeNumber($config, 'sentinel_check_interval', 1000, 'milliseconds');
@@ -182,6 +182,7 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
         $readTimeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'read_timeout');
         // Read again when a client is opened; checked here, so that a bad value fails before anything is contacted.
+        static::credentials($clientConfig);
         ConnectionSettings::database($clientConfig);
 
         // Whatever is configured: phpredis's own reconnects go to the same address, after a failover the old master's.
@@ -401,9 +402,9 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $config = $settings->clientConfig;
         $readTimeout = $settings->readTimeout;
 
-        if (! empty($config['password'])) {
-            $credentials = static::credentials($config);
+        $credentials = static::credentials($config);
 
+        if ($credentials !== null) {
             $this->stage($client, $readTimeout, $deadline, "AUTH on [{$node}]", static function () use ($client, $credentials): void {
                 $client->auth($credentials);
             });
@@ -465,18 +466,23 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
 
     /**
      * The AUTH argument: [username, password], or the password alone; phpredis reads an array one as [user, pass].
+     * Null without a password, by Laravel's rule, for which '0' is none either.
      *
      * Scalars are cast to strings exactly as phpredis would convert them, so the bytes sent are unchanged.
      *
      * @param  array<array-key, mixed>  $config
-     * @return string|array<array-key, string>
+     * @return string|array<array-key, string>|null
      *
      * @throws SentinelConfigurationException When a credential is not a scalar.
      */
-    protected static function credentials(array $config): string|array
+    protected static function credentials(array $config): string|array|null
     {
         $username = $config['username'] ?? null;
         $password = $config['password'] ?? null;
+
+        if (empty($password)) {
+            return null;
+        }
 
         if ($username !== null && $username !== '' && is_string($password)) {
             return [ConnectionSettings::stringValue($username, 'username'), $password];

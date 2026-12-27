@@ -108,6 +108,28 @@ class ConnectionSettings
     }
 
     /**
+     * The `sentinel_service` setting, the name the sentinels know the master by, or `mymaster` when it is not set.
+     *
+     * An empty one, as a blank env() gives, is refused: no sentinel knows it, and the retries would run out first.
+     *
+     * @param  array<array-key, mixed>  $config
+     *
+     * @throws SentinelConfigurationException When the setting is not a scalar, or empty.
+     */
+    public static function sentinelService(array $config): string
+    {
+        $service = static::string($config, 'sentinel_service', 'mymaster');
+
+        if ($service === '') {
+            throw new SentinelConfigurationException(
+                'sentinel_service must not be empty: set it to the name the sentinels know the master by.'
+            );
+        }
+
+        return $service;
+    }
+
+    /**
      * The `sentinel_username` setting, '' when it is not set.
      *
      * Redis refuses a username with whitespace or a null character (`ACL SETUSER`), so such a one can never
@@ -173,7 +195,12 @@ class ConnectionSettings
     public static function wholeNumber(array $config, string $key, int $default, string $unit = ''): int
     {
         $value = $config[$key] ?? $default;
-        $number = is_int($value) ? $value : (is_float($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false);
+        $number = match (true) {
+            is_int($value) => $value,
+            // Not NAN: PHP 8.5 warns when it is turned into a string, and Laravel raises that, naming no setting.
+            is_string($value), is_float($value) && ! is_nan($value) => filter_var($value, FILTER_VALIDATE_INT),
+            default => false,
+        };
 
         if ($number === false || $number < 0) {
             throw new SentinelConfigurationException(sprintf(

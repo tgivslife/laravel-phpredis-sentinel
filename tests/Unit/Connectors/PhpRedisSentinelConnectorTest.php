@@ -314,6 +314,9 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             'hosts type' => [['sentinel_hosts' => 5], 'sentinel_hosts must be a string or a list, int given.'],
             'hosts entry' => [['sentinel_hosts' => [['s1']]], 'sentinel_hosts entries must be strings, array given.'],
             'service' => [['sentinel_service' => []], 'sentinel_service must be a string, array given.'],
+            'empty service, as a blank env()' => [
+                ['sentinel_service' => ''], 'sentinel_service must not be empty: set it to the name the sentinels know the master by.',
+            ],
             'sentinel_timeout' => [['sentinel_timeout' => []], 'sentinel_timeout must be a positive number of seconds, array given.'],
             'sentinel_check_interval in seconds' => [
                 ['sentinel_check_interval' => 0.5], 'sentinel_check_interval must be a whole number of milliseconds, 0 or more, 0.5 given.',
@@ -652,13 +655,19 @@ final class PhpRedisSentinelConnectorTest extends TestCase
      * @param  array<string, mixed>  $override
      */
     #[DataProvider('malformedSettings')]
-    public function test_a_malformed_setting_is_refused_naming_it(array $override, string $message): void
+    public function test_a_malformed_setting_is_refused_before_anything_is_contacted(array $override, string $message): void
     {
-        $this->expectExceptionObject(new SentinelConfigurationException($message));
+        try {
+            // array_replace, not +: the override must win over the helper's sentinel_hosts and sentinel_service.
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect(array_replace($this->config('s1:26379'), $override), []);
 
-        // array_replace, not +: the override must win over the helper's sentinel_hosts and sentinel_service.
-        $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
-            ->connect(array_replace($this->config('s1:26379'), $override), []);
+            $this->fail('Expected the setting to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertSame($message, $exception->getMessage());
+            $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
+            $this->assertSame([], $this->clientHosts, 'no client is built');
+        }
     }
 
     /**
