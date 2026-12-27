@@ -26,7 +26,8 @@ final class JobsTest extends HorizonTestCase
     public function test_a_delayed_job_waits_and_a_failed_one_is_tried_again_or_recorded_as_failed(): void
     {
         $this->horizon->start();
-        $delayed = $this->dispatch(['delayed'], delay: 4);
+        // Due well after the other two have ended: a worker that found no job looks again only after three seconds.
+        $delayed = $this->dispatch(['delayed'], delay: 8);
         $recovers = $this->dispatch(['recovers'], failures: 1);
         $fails = $this->dispatch(['fails'], failures: 2);
 
@@ -36,7 +37,7 @@ final class JobsTest extends HorizonTestCase
         $this->assertSame(1, $this->master->zCard('app:queues:default:delayed'));
         $this->assertEqualsCanonicalizing(['recovers', 'recovers', 'fails', 'fails'], $this->horizon->ran());
 
-        $this->waitForStatus('completed', $delayed);
+        $this->waitForStatus('completed', $delayed, 2 * self::JOB_SECONDS);
         $this->assertSame(['delayed'], array_slice($this->horizon->ran(), 4));
 
         $this->assertSame(array_values($fails), $this->master->zRange('horizon:failed_jobs', 0, -1));
