@@ -75,7 +75,7 @@ PHP 8.4.0 to 8.4.26 and 8.5.0 to 8.5.11 can drop a signal that arrives while a b
 ## Blocking pops, streams and subscriptions
 
 - **Blocking pops** wait for as long as you ask, also when that is longer than `read_timeout` and `retry_deadline`.
-- **`XREAD` and `XREADGROUP`** don't get that treatment: keep their `BLOCK` shorter than `read_timeout`.
+- **`XREAD`, `XREADGROUP`, `WAIT` and `WAITAOF`** don't get that treatment: keep the time they wait shorter than both `read_timeout` and `retry_deadline`. To wait longer, raise both, on a connection of its own: in an outage, its operations then keep trying for longer too.
 - **Subscriptions** have no time limit. `retry_attempts` counts for each failover separately.
 - **A master can be gone without closing its connections,** after a power loss or a network split, or when it hangs. A subscription hears nothing then, as on a quiet channel. So after `sentinel_subscription_timeout` without a message, 60 seconds by default, it checks the master and subscribes again. Messages published on a new master before that are missed.
 - **The check can come before the election is over.** The subscription then needs [patient settings](../README.md#riding-out-a-crash), as after a crash. In tests with `down-after-milliseconds 30000`, 7 of 24 quiet subscriptions with the default settings ended with an error, and none with patient ones.
@@ -117,9 +117,13 @@ In a test with 20 php-fpm workers and requests that only read one key, that wait
 
 ## Time limits
 
-`retry_deadline` bounds connecting, TLS and waiting for replies. Once it has passed, nothing new is started, but a wait that has begun can end a little later.
+`retry_deadline` bounds connecting, TLS and waiting for replies, from the first attempt on. Once it has passed, nothing new is started, but a wait that has begun can end a little later.
 
 It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup for as long as the system's resolver waits, often 10 seconds. The names in `sentinel_hosts` are looked up every time a sentinel is asked, so use IP addresses there, or a local caching resolver.
+
+**With phpredis 6.3, a `pipeline()` of scripts or raw commands** can take longer too. On a master that hangs, it waits up to `read_timeout` for each of them.
+
+**A slow command fails on a healthy master too,** once it has taken as long as `read_timeout` or `retry_deadline`, whichever is shorter. Redis finishes it all the same.
 
 ## Persistent connections
 

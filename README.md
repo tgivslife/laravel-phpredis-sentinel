@@ -110,7 +110,7 @@ Set these on the connection itself, not in `options`.
 | `sentinel_scheme`, `sentinel_context` | none | TLS to the sentinels: see [TLS](#tls). |
 | `retry_attempts` | `3` | How many times a failed operation is retried. |
 | `retry_delay` | `500` | The wait before each retry, in milliseconds. |
-| `retry_deadline` | `5000` | The time limit for the retries of one operation, in milliseconds. `0` removes the limit. |
+| `retry_deadline` | `5000` | The time limit for one operation, in milliseconds. It covers the first attempt too, so a command that takes longer fails, even on a healthy master. `0` removes the limit. |
 
 A misspelled `sentinel_` or `retry_` key is refused, rather than ignored.
 
@@ -122,7 +122,7 @@ Laravel's own settings work as on any other connection, with these differences:
 | --- | --- |
 | `host`, `port` | Ignored: the sentinels name the master. In `options` they are refused. |
 | `url` | Its host and port are ignored. Its username, password and database still apply. |
-| `timeout`, `read_timeout` | `2.0` seconds by default. They have to be positive: `0` and `-1` are refused. A blocking pop and a subscription wait longer on their own. |
+| `timeout`, `read_timeout` | `2.0` seconds by default. They have to be positive: `0` and `-1` are refused. To wait longer than `retry_deadline`, raise that too. A blocking pop and a subscription wait longer on their own. |
 | `max_retries` | Ignored, along with the `backoff_` settings. phpredis would reconnect to the old master. |
 | `command_retries` | How many times a write that [may have run](#writes-that-may-have-run) is sent again, `0` by default. |
 
