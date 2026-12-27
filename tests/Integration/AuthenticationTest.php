@@ -92,14 +92,21 @@ final class AuthenticationTest extends IntegrationTestCase
 
             $settings = ['username' => 'app', 'password' => 'app-secret', 'database' => 1, 'name' => 'worker', 'persistent' => true];
             $connection = $this->sentinelConnection($settings);
-            $socket = $connection->client()->client('id');
 
-            // ECHO: phpredis checks a persistent socket before it uses it again.
-            $this->application()->make('redis')->purge('default');
-            $connection = null;
-            gc_collect_cycles();
-            $connection = $this->sentinelConnection($settings);
-            $this->assertSame($socket, $connection->client()->client('id'), 'the socket is used again');
+            // ECHO: phpredis checks a persistent socket before it uses it again. Its pool is a queue, so any that
+            // earlier tests left there come first.
+            $sockets = [];
+
+            do {
+                $sockets[] = $connection->client()->client('id');
+                $this->application()->make('redis')->purge('default');
+                $connection = null;
+                gc_collect_cycles();
+                $connection = $this->sentinelConnection($settings);
+                $usedAgain = in_array($connection->client()->client('id'), $sockets, true);
+            } while (! $usedAgain && count($sockets) < 10);
+
+            $this->assertTrue($usedAgain, 'a socket is used again');
 
             // DISCARD
             try {
