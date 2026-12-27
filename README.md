@@ -274,6 +274,8 @@ use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 PhpRedisSentinel::withoutRetries(fn () => Redis::connection()->ping());
 ```
 
+Leave `sentinel_check_interval` on for a connection you check. With `0`, a check in a long-lived process can stay on the old master after a planned failover, and pass or fail wrongly.
+
 To look at the sentinels themselves, build clients from a connection's own settings:
 
 ```php

@@ -152,17 +152,17 @@ final class FollowMasterTest extends TestCase
     }
 
     /**
-     * A health check has the retries off to see Redis as it is.
+     * A health check has the retries off, but a master that has moved is not a failure it should report, or miss.
      */
-    public function test_with_the_retries_disabled_the_connection_stays(): void
+    public function test_with_the_retries_disabled_the_connection_follows_too(): void
     {
         $connection = $this->connection($old = new LosingClient(null));
-        $this->moved = new LosingClient(null);
+        $this->moved = $new = new LosingClient(null);
 
         PhpRedisSentinel::withoutRetries(static fn () => $connection->ping());
 
-        $this->assertSame([], $this->asked);
-        $this->assertSame(['ping'], $old->sent());
+        $this->assertSame([$old], $this->asked);
+        $this->assertSame(['ping'], $new->sent());
     }
 
     /**

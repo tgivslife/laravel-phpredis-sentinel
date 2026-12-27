@@ -7,6 +7,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Tests\Integration;
 use Closure;
 use PHPUnit\Framework\Attributes\Group;
 use RedisException;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
@@ -51,6 +52,29 @@ final class MasterCheckTest extends IntegrationTestCase
         $this->assertIsArray($stored);
         $lost = array_filter(array_combine(array_keys($written), $stored), static fn (mixed $value): bool => $value === false);
         $this->assertLessThan(self::FOLLOWS_WITHIN_SECONDS, max([0.0, ...array_intersect_key($written, $lost)]), 'when the last write was lost');
+    }
+
+    /**
+     * A health check has the retries off. On the old master it would pass until that is demoted, and then fail once.
+     * One that opens a connection each time would never leave it, as the process keeps the master's address.
+     */
+    #[Group('failover')]
+    public function test_a_health_check_leaves_the_old_master_too(): void
+    {
+        $settings = ['sentinel_check_interval' => 1000];
+        $held = $this->sentinelConnection($settings);
+
+        $master = Servers::failover();
+        usleep(1_100_000);
+
+        foreach (['opened for the check' => $this->sentinelConnection($settings), 'held' => $held] as $which => $connection) {
+            $this->assertSame(Servers::MASTER, $connection->client()->getPort(), $which);
+            $this->assertTrue(PhpRedisSentinel::withoutRetries(static fn (): mixed => $connection->ping()));
+            $this->assertSame($master, $connection->client()->getPort(), $which);
+        }
+
+        $this->assertSame('master', Servers::role(Servers::MASTER), 'not demoted yet');
+        $this->assertSame([], $this->logger->warnings());
     }
 
     /**

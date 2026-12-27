@@ -18,7 +18,6 @@ use Tgi\LaravelPhpRedisSentinel\Connections\Concerns\ManagesTransactions;
 use Tgi\LaravelPhpRedisSentinel\Connections\Concerns\RunsBlockingPops;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
-use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MasterMovedException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\MayHaveRunException;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
@@ -719,14 +718,14 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Move to the new master if the master has moved, which the old one does not tell its clients for a while.
      *
-     * Not while something is open on the client, nor with the retries disabled.
+     * Not while something is open on the client. With the retries disabled it does, as a health check would otherwise
+     * pass on the old master, and fail once that is demoted, though Redis is well.
      *
      * @throws RedisException When the old client had a WATCH the connection did not see.
      */
     protected function followMaster(): void
     {
-        if ($this->follow === null || $this->clientIsStale || $this->subscription !== null
-            || PhpRedisSentinel::retriesDisabled() || $this->openedByHand()) {
+        if ($this->follow === null || $this->clientIsStale || $this->subscription !== null || $this->openedByHand()) {
             return;
         }
 

@@ -70,7 +70,9 @@ After a planned failover, Redis lets the old master take writes for about 10 sec
 - **It is shared.** One check serves every connection of the process with the same settings. Connections with a different `sentinel_timeout` have a check each, or the first one opened would decide how long the others wait.
 - **A failed check changes nothing.** The connection stays where it is until the next check is due.
 
-The connection doesn't ask while something belongs to its client: a transaction, pipeline or `WATCH` opened by hand, or a subscription. It doesn't ask inside `PhpRedisSentinel::withoutRetries()` either, where Redis is to be seen as it is.
+The connection doesn't ask while something belongs to its client: a transaction, pipeline or `WATCH` opened by hand, or a subscription.
+
+**A health check asks too,** inside `PhpRedisSentinel::withoutRetries()`, since a master that has moved is not a failure. Otherwise it would pass on the old master until that is demoted, and then fail once, although Redis is well. A check that opens a new connection each time would never leave the old master, as the process keeps the master's address.
 
 **Leaving the old client.** phpredis knows of a `WATCH` that was sent on the client itself, which the connection cannot see, but it reports the loss only once it finds the socket closed. So the old master is asked to close it (`QUIT`) and given a moment to do so. If a `WATCH` was lost, phpredis's own error is raised.
 
