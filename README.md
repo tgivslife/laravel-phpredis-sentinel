@@ -213,6 +213,7 @@ A worker can wait for that. Make `retry_deadline` a few seconds longer than `dow
 
 - They apply to every process that uses the connection, so a web request that dispatches a job waits too. If your workers run in a container of their own, set the values through environment variables.
 - Keep a job's `timeout` well below `retry_after`, with room for `retry_deadline` in between.
+- Don't use them for reads that take longer than `read_timeout`: they are sent again and again, which can overload Redis. See [Time limits](docs/failovers.md#time-limits).
 - After a long outage, Horizon can take up to a minute to start processing again: that is how long it waits with a worker that failed to start twice in a row.
 
 ## What happens in a failover

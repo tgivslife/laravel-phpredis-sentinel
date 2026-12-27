@@ -125,6 +125,8 @@ It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup
 
 **A slow command fails on a healthy master too,** once it has taken as long as `read_timeout` or `retry_deadline`, whichever is shorter. Redis finishes it all the same.
 
+**A slow read is sent again too,** because a slow master looks like one that hangs. Redis runs it each time, and answers nobody else meanwhile. In tests with `read_timeout` 2, a read of 3 seconds ran twice with the default settings and five times with [patient ones](../README.md#riding-out-a-crash), and failed all the same. With patient ones, a read of 4.5 seconds kept a healthy master so busy that the sentinels replaced it each time, with `down-after-milliseconds 5000`. So run `KEYS` on many keys, or `HGETALL` on a large hash, on a connection whose `read_timeout` and `retry_deadline` are both longer than that takes.
+
 ## Persistent connections
 
 `persistent` works as in Laravel, with two things to know:
