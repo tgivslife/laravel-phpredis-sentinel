@@ -11,6 +11,7 @@ This page describes what your application sees while the master changes, and wha
 - [Transactions, pipelines and WATCH](#transactions-pipelines-and-watch)
 - [Scripts](#scripts)
 - [Sentinels that hang](#sentinels-that-hang)
+- [Many workers or requests on one host](#many-workers-or-requests-on-one-host)
 - [Time limits](#time-limits)
 - [Persistent connections](#persistent-connections)
 - [Not supported](#not-supported)
@@ -114,6 +115,15 @@ A sentinel that hangs, or whose machine is gone, holds up whoever asks it. A sen
 - **Sentinels that are far away need a higher `sentinel_timeout`.** If none can answer within a fifth of it, each lookup asks all of them in vain first.
 
 In a test with 20 php-fpm workers and requests that only read one key, that wait cut the throughput from 9,800 to 195 requests a second. A lower `sentinel_timeout` helps if your sentinels are near: with `0.1`, each request waited 0.02 seconds, and there were 905 a second.
+
+## Many workers or requests on one host
+
+Each time a process asks a sentinel, it opens a connection and closes it again. Linux then holds the port back for 60 seconds, and has about 28,000 ports for each sentinel. Once they are all in use, connections fail with an error that says the sentinels `went away`. With three sentinels on other machines and Linux's default settings, one host gets there with about:
+
+- **700 busy workers.** Each asks two sentinels every `sentinel_check_interval`. An idle worker that looks for a job every 3 seconds asks a third as often.
+- **1,400 requests a second under php-fpm.** Each request asks one sentinel, even on a `persistent` connection. Without persistent connections, the ports for Redis itself run out first, at about 470 requests a second, as they do with plain Laravel.
+
+These numbers are calculated from a test with 600 ports. If you come near them, set `net.ipv4.tcp_tw_reuse` to `1` on that host, so that Linux uses the ports again sooner. In the test, nothing failed after that. For workers, a longer `sentinel_check_interval` helps too, but then [a planned failover](#a-planned-failover) loses more writes.
 
 ## Time limits
 
