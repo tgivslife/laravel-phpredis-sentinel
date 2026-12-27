@@ -14,6 +14,7 @@ Laravel's `phpredis` client connects to one address. After a failover, that addr
 - [Subscriptions](#subscriptions)
 - [Health checks](#health-checks)
 - [Errors and logs](#errors-and-logs)
+- [Testing your application](#testing-your-application)
 - [What you can rely on](#what-you-can-rely-on)
 - [Development](#development)
 
@@ -315,6 +316,23 @@ Redis sentinel connection [default]: the master has moved, continuing on 10.0.0.
 ```
 
 The time the channel takes counts towards `retry_deadline`, so a slow one leaves less for the retries. An error in it is ignored, so that it doesn't stop a recovery.
+
+## Testing your application
+
+The package remembers the master's address for the whole process, so also from one test to the next. If your tests cause a failover, or start Redis at another address, let it forget that in between. Otherwise the next test starts on the old master, and can read old data there or log a retry:
+
+```php
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
+
+protected function tearDown(): void
+{
+    PhpRedisSentinel::flushState();
+
+    parent::tearDown();
+}
+```
+
+A connection that is already open doesn't change. Laravel builds a new application for each test, which opens its own.
 
 ## What you can rely on
 

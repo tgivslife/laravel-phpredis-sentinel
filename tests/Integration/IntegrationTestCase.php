@@ -11,7 +11,7 @@ use Redis;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
-use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Child;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
@@ -67,7 +67,7 @@ abstract class IntegrationTestCase extends TestCase
 
         // The resolver caches each service's master for the process, and what its last check of it found. After a test
         // that failed over, the reset makes the cached node a replica again, and a cache hit runs no role check.
-        MasterResolver::flushState();
+        PhpRedisSentinel::flushState();
 
         $this->logger = new RecordingLogger;
         $this->application()->instance(LoggerInterface::class, $this->logger);

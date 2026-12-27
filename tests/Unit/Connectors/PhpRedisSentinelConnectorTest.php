@@ -23,6 +23,7 @@ use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\FakeClock;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
 
@@ -1445,7 +1446,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         $connector->connect($config, []);
         $this->assertSame(1, $this->discoveries, 'cached');
 
-        MasterResolver::flushState();
+        PhpRedisSentinel::flushState();
 
         $connection = $connector->connect($config, []);
         $this->assertSame(2, $this->discoveries, 'asked again');

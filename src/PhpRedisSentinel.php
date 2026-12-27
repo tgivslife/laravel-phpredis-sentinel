@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tgi\LaravelPhpRedisSentinel;
 
+use Tgi\LaravelPhpRedisSentinel\Discovery\MasterResolver;
+
 /**
  * What an application can switch at runtime.
  *
@@ -45,5 +47,17 @@ class PhpRedisSentinel
     public static function retriesDisabled(): bool
     {
         return static::$retriesDisabled;
+    }
+
+    /**
+     * Forget what the process has learned from the sentinels: the masters' addresses, when they were last checked, and
+     * which sentinels did not answer.
+     *
+     * For tests that move the master, so that the next one does not start on the old one. A connection that is open
+     * keeps what it has.
+     */
+    public static function flushState(): void
+    {
+        MasterResolver::flushState();
     }
 }
