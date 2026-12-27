@@ -21,7 +21,7 @@ Laravel's `phpredis` client connects to one address. After a failover, that addr
 
 - PHP 8.3 to 8.6
 - Laravel 13.46 or later
-- The `redis` extension (phpredis) 6.3 or later; PHP 8.6 needs 6.4 or later
+- The `redis` extension (phpredis) 6.3 or later. PHP 8.6 needs 6.4 or later, or a 6.3 package patched for it, such as the one from [packages.sury.org](https://packages.sury.org/php/)
 - Redis with Sentinel; the package is tested with Redis 7.2, 7.4, 8.2 and the newest 8.x
 
 Use PHP 8.3, 8.4.27 or later, 8.5.12 or later, or 8.6 for queue workers. Other 8.4 and 8.5 releases can [lose a signal](docs/failovers.md#workers-that-miss-a-signal).
