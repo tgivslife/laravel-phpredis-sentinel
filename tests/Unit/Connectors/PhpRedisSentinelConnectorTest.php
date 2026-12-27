@@ -322,7 +322,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                 ['sentinel_subscription_timeout' => -1], 'sentinel_subscription_timeout must be a positive number of seconds, -1 given.',
             ],
             'retry_delay in seconds' => [['retry_delay' => 0.5], 'retry_delay must be a whole number of milliseconds, 0 or more, 0.5 given.'],
-            'database' => [['database' => []], 'database must be a number, array given.'],
+            'database' => [['database' => []], 'database must be a whole number, 0 or more, array given.'],
             'password entry' => [['password' => [['ops']]], 'password must be a string, array given.'],
             'username' => [['username' => ['ops'], 'password' => 'secret'], 'username must be a string, array given.'],
             // Read for the master cache key before any sentinel is asked, so refused before it is serialized.
@@ -835,6 +835,7 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             'array password' => [['password' => ['ops', 'secret']], [['auth', ['ops', 'secret']]]],
             'database 0' => [['database' => 0], [['select', 0]]],
             'database as a string' => [['database' => '3'], [['select', 3]]],
+            'database as a whole float' => [['database' => 3.0], [['select', 3]]],
             'no database' => [[], []],
             'empty name' => [['name' => ''], []],
             'name' => [['name' => 'worker'], [['client', 'SETNAME', 'worker']]],
@@ -890,13 +891,12 @@ final class PhpRedisSentinelConnectorTest extends TestCase
     }
 
     /**
-     * A refusal of the configured database is ignored when the connection opens, as under Laravel. Here it would let
-     * the next write into database 0.
+     * Retried, as the next master may have it.
      */
     public function test_a_node_that_refuses_the_database_the_connection_was_on_is_not_used(): void
     {
         $connection = $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']], databases: 2)
-            ->connect($this->config('s1:26379', ['database' => 5]), []);
+            ->connect($this->config('s1:26379', ['database' => 1]), []);
         $rediscover = (new ReflectionProperty($connection, 'rediscover'))->getValue($connection);
         $this->assertInstanceOf(Closure::class, $rediscover);
 
@@ -906,6 +906,54 @@ final class PhpRedisSentinelConnectorTest extends TestCase
         );
 
         $rediscover(true, null, null, 3);
+    }
+
+    /**
+     * Laravel goes on, and what is meant for the cache is written to database 0, or flushed there with the queue.
+     */
+    public function test_a_configured_database_that_the_node_refuses_is_raised_and_not_retried(): void
+    {
+        try {
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect($this->config('s1:26379', ['database' => 16]), []);
+
+            $this->fail('Expected the database to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertSame('The node [10.0.0.9:6380] refused database 16: ERR DB index is out of range', $exception->getMessage());
+            $this->assertCount(1, $this->clients, 'a retry would be refused too');
+        }
+    }
+
+    #[DataProvider('databasesThatAreNoWholeNumber')]
+    public function test_a_database_that_is_no_whole_number_is_refused_before_anything_is_contacted(mixed $database, string $given): void
+    {
+        try {
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect($this->config('s1:26379', ['database' => $database]), []);
+
+            $this->fail('Expected the database to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            $this->assertSame("database must be a whole number, 0 or more, {$given} given.", $exception->getMessage());
+            $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
+            $this->assertSame([], $this->clientHosts, 'no client is built');
+        }
+    }
+
+    /**
+     * What Laravel's (int) cast makes a number of.
+     *
+     * @return array<string, array{mixed, string}>
+     */
+    public static function databasesThatAreNoWholeNumber(): array
+    {
+        return [
+            'not a number, 0 for Laravel' => ['abc', "'abc'"],
+            'empty, as a blank env(), 0 for Laravel' => ['', "''"],
+            'false, 0 for Laravel' => [false, 'false'],
+            'a number with text after it, 2 for Laravel' => ['2abc', "'2abc'"],
+            'a fraction, 1 for Laravel' => [1.5, '1.5'],
+            'negative' => [-1, '-1'],
+        ];
     }
 
     public function test_connection_options_override_the_global_ones_and_prefix_joins_them(): void

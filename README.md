@@ -124,6 +124,7 @@ Laravel's own settings work as on any other connection, with these differences:
 | `host`, `port` | Ignored: the sentinels name the master. In `options` they are refused. |
 | `url` | Its host and port are ignored. Its username, password and database still apply. |
 | `timeout`, `read_timeout` | `2.0` seconds by default. They have to be positive: `0` and `-1` are refused. To wait longer than `retry_deadline`, raise that too. A blocking pop and a subscription wait longer on their own. |
+| `database` | Has to be a whole number, and a database that Redis has. Where Laravel would go on in another one, usually `0`, the connection doesn't open. |
 | `max_retries` | Ignored, along with the `backoff_` settings. phpredis would reconnect to the old master. |
 | `command_retries` | How many times a write that [may have run](#writes-that-may-have-run) is sent again, `0` by default. |
 

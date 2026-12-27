@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Redis;
 use RedisException;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
+use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelConfigurationException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
@@ -116,6 +117,32 @@ final class SelectedDatabaseTest extends IntegrationTestCase
 
         $this->assertTrue($connection->set('k', 'next'));
         $this->assertSame([false, 'next'], $this->valuesIn(Servers::REPLICAS[0]));
+    }
+
+    /**
+     * Redis has 16 databases unless it is told otherwise. On a pooled socket, the client would go on in the database
+     * another connection had selected.
+     */
+    #[DataProvider('sockets')]
+    public function test_a_database_that_redis_does_not_have_is_refused(bool $persistent): void
+    {
+        $settings = ['persistent' => $persistent, 'persistent_id' => 'refused-database'];
+        $this->sentinelConnection(['database' => 3] + $settings)->set('k', 'written');
+
+        $this->expectExceptionObject(new SentinelConfigurationException(
+            'The node [127.0.0.1:'.Servers::MASTER.'] refused database 16: ERR DB index is out of range'
+        ));
+
+        $this->sentinelConnection(['database' => 16] + $settings);
+    }
+
+    /**
+     * @return iterable<string, array{bool}>
+     */
+    public static function sockets(): iterable
+    {
+        yield 'a new socket' => [false];
+        yield 'a pooled socket' => [true];
     }
 
     /**

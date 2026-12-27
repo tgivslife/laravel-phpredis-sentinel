@@ -181,6 +181,8 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $clientConfig = array_merge(static::withoutDiscoveryKeys($config), $options, $formattedOptions);
         $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
         $readTimeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'read_timeout');
+        // Read again when a client is opened; checked here, so that a bad value fails before anything is contacted.
+        ConnectionSettings::database($clientConfig);
 
         // Whatever is configured: phpredis's own reconnects go to the same address, after a failover the old master's.
         $clientConfig = ['max_retries' => 0, 'timeout' => $timeout, 'read_timeout' => $readTimeout] + $clientConfig;
@@ -391,7 +393,8 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
      *
      * @throws SentinelDiscoveryException Retryable: the deadline was spent before a stage started, or the node refused
      *                                    the database the connection was on.
-     * @throws SentinelConfigurationException When a credential or the database is not a scalar.
+     * @throws SentinelConfigurationException When a credential is not a scalar, or the node refused the configured
+     *                                        database.
      */
     protected function sendSetupCommands(Redis $client, SentinelConfiguration $settings, ?RecoveryDeadline $deadline, string $node, ?int $selected): void
     {
@@ -406,17 +409,24 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
             });
         }
 
-        if (isset($config['database']) || $selected > 0) {
-            $database = $selected ?? ConnectionSettings::int($config, 'database', 0);
+        $configured = ConnectionSettings::database($config);
+
+        if ($configured !== null || $selected > 0) {
+            $database = $selected ?? $configured;
 
             $this->stage($client, $readTimeout, $deadline, "SELECT on [{$node}]", static function () use ($client, $database, $selected, $node): void {
-                // Ignored, a refusal would leave the client on database 0, and the next write would go there.
-                if ($client->select($database) === false && $selected !== null) {
-                    throw new SentinelDiscoveryException(
+                if ($client->select($database) !== false) {
+                    return;
+                }
+
+                // Laravel ignores it. The client would stay on database 0, or on the one a pooled socket was left on,
+                // and the next write would go there.
+                throw $selected === null
+                    ? new SentinelConfigurationException("The node [{$node}] refused database {$database}: {$client->getLastError()}")
+                    : new SentinelDiscoveryException(
                         "The node [{$node}] refused database {$database}, which the connection was on: {$client->getLastError()}",
                         anySentinelAnswered: true,
                     );
-                }
             });
         }
 

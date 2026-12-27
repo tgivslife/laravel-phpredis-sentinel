@@ -19,7 +19,8 @@ final class ConnectionSettingsTest extends TestCase
     public function test_an_unset_setting_reads_as_its_default(): void
     {
         $this->assertSame('mymaster', ConnectionSettings::string([], 'sentinel_service', 'mymaster'));
-        $this->assertSame(0, ConnectionSettings::int(['database' => null], 'database', 0));
+        $this->assertNull(ConnectionSettings::database([]));
+        $this->assertNull(ConnectionSettings::database(['database' => null]));
         $this->assertSame(500, ConnectionSettings::wholeNumber(['retry_delay' => null], 'retry_delay', 500));
         $this->assertSame(2.0, ConnectionSettings::dataNodeTimeout(['read_timeout' => null], 'read_timeout'));
         $this->assertSame('', ConnectionSettings::sentinelUsername([]));
@@ -41,7 +42,6 @@ final class ConnectionSettingsTest extends TestCase
     public function test_scalars_are_cast_as_php_casts_them(): void
     {
         $this->assertSame('3', ConnectionSettings::string(['sentinel_service' => 3], 'sentinel_service', 'mymaster'));
-        $this->assertSame(7, ConnectionSettings::int(['database' => '7'], 'database', 0));
         $this->assertSame('1', ConnectionSettings::stringValue(true, 'password'));
     }
 
@@ -87,7 +87,7 @@ final class ConnectionSettingsTest extends TestCase
         return [
             'string' => [static fn (): string => ConnectionSettings::string(['sentinel_service' => []], 'sentinel_service', 'mymaster'), 'sentinel_service must be a string, array given.'],
             'string value' => [static fn (): string => ConnectionSettings::stringValue(null, 'password'), 'password must be a string, null given.'],
-            'int' => [static fn (): int => ConnectionSettings::int(['database' => [2]], 'database', 0), 'database must be a number, array given.'],
+            'database' => [static fn (): ?int => ConnectionSettings::database(['database' => [2]]), 'database must be a whole number, 0 or more, array given.'],
             'whole number' => [static fn (): int => ConnectionSettings::wholeNumber(['retry_delay' => [500]], 'retry_delay', 500, 'milliseconds'), 'retry_delay must be a whole number of milliseconds, 0 or more, array given.'],
             'data-node timeout' => [static fn (): float => ConnectionSettings::dataNodeTimeout(['read_timeout' => new stdClass], 'read_timeout'), 'read_timeout must be a positive number of seconds, stdClass given.'],
             'sentinel timeout' => [static fn (): float => ConnectionSettings::sentinelTimeout(['sentinel_timeout' => [1]]), 'sentinel_timeout must be a positive number of seconds, array given.'],

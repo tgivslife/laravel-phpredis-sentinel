@@ -147,6 +147,20 @@ class ConnectionSettings
     }
 
     /**
+     * The `database` setting, Laravel's own, or null when it is not set, which selects none.
+     *
+     * Laravel casts any value to a number, so that 'abc' would be database 0, where the queue often is.
+     *
+     * @param  array<array-key, mixed>  $config  The configuration the client is built from.
+     *
+     * @throws SentinelConfigurationException When the setting is not a whole number of 0 or more.
+     */
+    public static function database(array $config): ?int
+    {
+        return isset($config['database']) ? static::wholeNumber($config, 'database', 0) : null;
+    }
+
+    /**
      * A count or a number of milliseconds, 0 or more, or the default when it is not set.
      *
      * A fraction is refused rather than cut: `retry_delay => 0.5`, meant as seconds, would otherwise be 0 ms.
@@ -237,24 +251,6 @@ class ConnectionSettings
         }
 
         return (string) $value;
-    }
-
-    /**
-     * An integer setting, or the default when it is not set.
-     *
-     * @param  array<array-key, mixed>  $config
-     *
-     * @throws SentinelConfigurationException When the setting is not a scalar.
-     */
-    public static function int(array $config, string $key, int $default): int
-    {
-        $value = $config[$key] ?? $default;
-
-        if (! is_scalar($value)) {
-            throw new SentinelConfigurationException(sprintf('%s must be a number, %s given.', $key, get_debug_type($value)));
-        }
-
-        return (int) $value;
     }
 
     /**
