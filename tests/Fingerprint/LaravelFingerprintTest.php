@@ -54,7 +54,7 @@ final class LaravelFingerprintTest extends TestCase
     /**
      * The laravel/framework release the fingerprints were reviewed against.
      */
-    private const string REVIEWED_LARAVEL = '13.48.0';
+    private const string REVIEWED_LARAVEL = '13.49.0';
 
     /**
      * The RedisManager methods the provider relies on.
@@ -118,7 +118,7 @@ final class LaravelFingerprintTest extends TestCase
         'PhpRedisConnection::lz4Compressed' => '20532bf51ae09d81',
         'PhpRedisConnection::lzfCompressed' => '39fecfcf0e814823',
         'PhpRedisConnection::mget' => 'b1e75870cad10839',
-        'PhpRedisConnection::pack' => '69a3eb504895edbe',
+        'PhpRedisConnection::pack' => '7d48095a31c70e6f',
         'PhpRedisConnection::phpRedisVersionAtLeast' => '0ce5c9be5ea7d7c6',
         'PhpRedisConnection::pipeline' => 'f88f04be35e01721',
         'PhpRedisConnection::psubscribe' => '253219cf640908a4',
