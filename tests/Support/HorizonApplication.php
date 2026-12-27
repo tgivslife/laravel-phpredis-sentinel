@@ -27,6 +27,12 @@ final class HorizonApplication
 
     private const string PATH = '/tmp/horizon-application';
 
+    /**
+     * Composer's list of what the application has installed, kept in the working tree: CI reads there which versions
+     * were tested once the container is gone.
+     */
+    private const string INSTALLED = __DIR__.'/../../build/horizon-installed.json';
+
     private const string LOG = self::PATH.'/storage/logs/laravel.log';
 
     /**
@@ -274,6 +280,9 @@ final class HorizonApplication
         }
 
         (new self([]))->process(['composer', 'update', '--prefer-dist', '--no-interaction', '--no-progress'], 300);
+
+        $files->ensureDirectoryExists(dirname(self::INSTALLED));
+        $files->copy(self::PATH.'/vendor/composer/installed.json', self::INSTALLED);
     }
 
     /**

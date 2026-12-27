@@ -261,6 +261,31 @@ jobs:
         env:
           COMPOSER_PREFER_LOWEST: ${{ matrix.versions == 'lowest' && 1 || 0 }}
 
+      # The lowest run could test newer versions without a word: Composer skips one that a security advisory blocks or
+      # that a dependency rules out, and the setting above has to get through Compose to reach it.
+      - name: Versions tested
+        shell: bash
+        run: |
+          php -r '
+            $floor = static fn (string $file, string $package): string => preg_replace(
+                "/^\^(\d+\.\d+)$/", "$1.0", json_decode(file_get_contents($file), true)["require"][$package],
+            );
+            $floors = [
+                "laravel/framework" => $floor("composer.json", "illuminate/redis"),
+                "laravel/horizon" => $floor("docker/horizon/composer.json", "laravel/horizon"),
+            ];
+            $installed = array_column(json_decode(file_get_contents("build/horizon-installed.json"), true)["packages"], "version", "name");
+            foreach ($floors as $package => $lowest) {
+                $version = ltrim($installed[$package] ?? "none", "v");
+                echo "{$package} {$version} (declared floor {$lowest})", PHP_EOL;
+                if ("${{ matrix.versions }}" === "lowest" && $version !== $lowest) {
+                    echo "::error title=Lowest version not tested::{$package} {$version} was installed, not the declared floor {$lowest}: find out what ruled it out, then raise the floor or put it right", PHP_EOL;
+                    $failed = true;
+                }
+            }
+            exit(isset($failed) ? 1 : 0);
+          '
+
       - name: Server logs
         if: failure()
         run: docker compose --file docker/compose.yaml logs
