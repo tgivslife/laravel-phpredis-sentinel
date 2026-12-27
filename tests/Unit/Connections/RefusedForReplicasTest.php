@@ -13,6 +13,7 @@ use ReflectionProperty;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
+use Tgi\LaravelPhpRedisSentinel\PhpRedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Recovery\RecoveryDeadline;
 use Tgi\LaravelPhpRedisSentinel\Recovery\SentinelRetryPolicy;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\FakeClock;
@@ -32,9 +33,10 @@ final class RefusedForReplicasTest extends TestCase
     private RecordingLogger $logger;
 
     /**
-     * The client each question to the connector was about, and its deadline; a plain rediscovery has no client.
+     * The client each question to the connector was about, its deadline and the database for a new client; a plain
+     * rediscovery has no client.
      *
-     * @var list<array{object|null, RecoveryDeadline|null}>
+     * @var list<array{object|null, RecoveryDeadline|null, int|null}>
      */
     private array $asked = [];
 
@@ -81,7 +83,7 @@ final class RefusedForReplicasTest extends TestCase
         $this->assertNotFalse($write($this->connection($client, $replacement)));
 
         $this->assertCount(1, array_keys($replacement->sent(), $refused, true), 'sent again, once');
-        $this->assertSame([$client, null], array_column($this->asked, 0), 'asked about the client that was refused, then rediscovered');
+        $this->assertSame([$client], array_column($this->asked, 0), 'asked once: the retry has the client that was opened for the answer');
         $this->assertCount(1, $this->logger->warnings());
         $this->assertStringContainsString(self::REFUSAL, $this->logger->warnings()[0]);
     }
@@ -180,6 +182,51 @@ final class RefusedForReplicasTest extends TestCase
         $this->assertSame(['get'], $replacement->sent());
     }
 
+    public function test_the_new_masters_client_is_opened_on_the_database_the_connection_is_on(): void
+    {
+        foreach (['set' => ['k', 'v'], 'bzpopmin' => ['scores', 1]] as $method => $arguments) {
+            $client = new LosingClient(new RedisException(self::REFUSAL), $method, errorReply: true, thrown: $method === 'set');
+            $connection = $this->connection($client, new LosingClient(null));
+            $this->asked = [];
+
+            $connection->select(3);
+            $connection->command($method, $arguments);
+
+            $this->assertSame([3], array_column($this->asked, 2), $method);
+        }
+    }
+
+    /**
+     * By the time a later operation needs a new client, that one is old, and the master may have moved again.
+     */
+    public function test_a_client_of_the_new_master_left_by_an_operation_that_was_not_retried_is_not_used_later(): void
+    {
+        $clients = [
+            $left = new LosingClient(null),
+            new LosingClient(new RedisException('Connection lost'), 'get'),
+            $last = new LosingClient(null),
+        ];
+        $connection = new PhpRedisSentinelConnection(
+            new LosingClient(new RedisException(self::REFUSAL), 'set', errorReply: true),
+            static function () use (&$clients): LosingClient {
+                return array_shift($clients) ?? new LosingClient(null);
+            },
+            [],
+            new SentinelRetryPolicy($this->logger, 3, 0, 0, clock: new FakeClock),
+            $this->logger,
+        );
+
+        $this->assertInstanceOf(
+            SentinelFailoverException::class,
+            $this->thrownBy(static fn () => PhpRedisSentinel::withoutRetries(static fn () => $connection->set('k', 'v'))),
+        );
+
+        $connection->get('k');
+
+        $this->assertSame([], $left->sent());
+        $this->assertSame($last, $connection->client());
+    }
+
     public function test_another_refusal_does_not_ask_the_sentinels(): void
     {
         $client = new LosingClient($failure = new RedisException('OOM command not allowed when used memory > maxmemory.'), 'set', errorReply: true);
@@ -262,7 +309,7 @@ final class RefusedForReplicasTest extends TestCase
         $replacement = new LosingClient(null);
 
         $this->assertTrue($pop($this->connection($client, $replacement)), "the new master's reply");
-        $this->assertSame([$client, null], array_column($this->asked, 0), 'asked once, then rediscovered');
+        $this->assertSame([$client], array_column($this->asked, 0), 'asked once: the retry has the client that was opened for the answer');
         $this->assertCount(1, $this->logger->warnings());
     }
 
@@ -302,8 +349,8 @@ final class RefusedForReplicasTest extends TestCase
      */
     private function connection(LosingClient $client, LosingClient|Throwable|null $moved, int $attempts = 3, int $deadlineMs = 0): PhpRedisSentinelConnection
     {
-        $connector = function (bool $refresh = false, ?RecoveryDeadline $deadline = null, ?object $current = null) use ($moved): object {
-            $this->asked[] = [$current, $deadline];
+        $connector = function (bool $refresh = false, ?RecoveryDeadline $deadline = null, ?object $current = null, ?int $selected = null) use ($moved): object {
+            $this->asked[] = [$current, $deadline, $selected];
 
             if ($moved instanceof Throwable) {
                 throw $moved;

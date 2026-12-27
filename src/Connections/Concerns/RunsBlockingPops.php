@@ -118,7 +118,7 @@ trait RunsBlockingPops
 
         if (static::isEmptyReply($result) && ($error = $this->client->getLastError()) !== null) {
             $exception = new RedisException($error);
-            $exception = $this->asMasterMoved($this->client, $exception, $deadline) ?? $exception;
+            $exception = $this->asMasterMoved($this->client, $exception, $deadline, $this->database) ?? $exception;
 
             if ($this->retryPolicy->isRetryable($exception)) {
                 throw $exception;

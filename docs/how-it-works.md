@@ -149,7 +149,7 @@ Redis runs a command once it has all of it. phpredis can word a command it never
 
 ### NOREPLICAS
 
-Under `min-replicas-to-write`, a master that has been replaced refuses writes once its replicas have left. It is demoted only about 10 seconds after the sentinels named the new one. So on a `NOREPLICAS` the connection asks the sentinels, and retries if they name another node; the refused command did not run. Otherwise the refusal is raised. The new master refuses writes too until a replica has synced, as does a master that has only lost its replicas, and waiting could take any time.
+Under `min-replicas-to-write`, a master that has been replaced refuses writes once its replicas have left. It is demoted only about 10 seconds after the sentinels named the new one. So on a `NOREPLICAS` the connection asks the sentinels, and retries if they name another node, on the client it opened to check that node; the refused command did not run. Otherwise the refusal is raised. The new master refuses writes too until a replica has synced, as does a master that has only lost its replicas, and waiting could take any time.
 
 ### Rebuilding the client
 

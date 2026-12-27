@@ -139,6 +139,14 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     protected ?int $database = null;
 
     /**
+     * A client of the new master, opened to see whether the master has moved, for the retry that follows; otherwise
+     * null.
+     *
+     * @var Redis|null Untyped, as Laravel's `$client` property is.
+     */
+    protected $newMaster = null;
+
+    /**
      * The connector, kept with its real signature: Laravel's `$connector` property is documented as a bare callable.
      *
      * @var Closure(bool=, ?RecoveryDeadline=, ?Redis=, ?int=): Redis
@@ -403,13 +411,15 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         ?float $wait = null,
         bool $repeatable = false,
     ): mixed {
+        // One that an earlier operation left may be old by now, or on another database.
+        $this->newMaster = null;
         $this->reclaimHandedOut();
         $this->noteDatabase();
         $this->followMaster();
 
         $startedOn = $this->client;
         $database = $this->database;
-        $operation = new Operation($name, $wait, $repeatable);
+        $operation = new Operation($name, $wait, $repeatable, $database);
 
         try {
             return ($policy ?? $this->retryPolicy)->run(
@@ -502,7 +512,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     protected function failureToRaise($client, Operation $operation, Throwable $failure, bool $openedByHand, ?RecoveryDeadline $deadline): Throwable
     {
-        $exception = $this->asMasterMoved($client, $failure, $deadline) ?? $failure;
+        $exception = $this->asMasterMoved($client, $failure, $deadline, $operation->database) ?? $failure;
         $retryable = $this->retryPolicy->isRetryable($exception);
 
         if ($retryable && ($openedByHand || ($operation->name !== 'transaction' && static::lostWatch($exception)))) {
@@ -598,9 +608,12 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      * A write refused with NOREPLICAS as the failover it is if the master has moved; null for any other failure, or if
      * the sentinels still name the client's node, or cannot tell.
      *
+     * The client of the new master that tells is kept for the retry.
+     *
      * @param  Redis  $client  The client that was refused; untyped, as Laravel's `$client` property is.
+     * @param  int|null  $database  The database to open the new one on; null for the configured one.
      */
-    protected function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline): ?MasterMovedException
+    protected function asMasterMoved($client, Throwable $failure, ?RecoveryDeadline $deadline, ?int $database): ?MasterMovedException
     {
         if (! $failure instanceof RedisException || $failure instanceof MasterMovedException
             || ! str_starts_with($failure->getMessage(), 'NOREPLICAS')) {
@@ -608,10 +621,18 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         try {
-            return ($this->rediscover)(true, $deadline, $client) === $client ? null : new MasterMovedException($failure);
+            $found = ($this->rediscover)(true, $deadline, $client, $database);
         } catch (Throwable) {
             return null;
         }
+
+        if ($found === $client) {
+            return null;
+        }
+
+        $this->newMaster = $found;
+
+        return new MasterMovedException($failure);
     }
 
     /**
@@ -700,14 +721,18 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Replace the client with one for the freshly discovered master; returns why the rediscovery failed, or null.
      *
-     * A failed rediscovery keeps the old client, which may still serve reads.
+     * A refusal for want of replicas has discovered it already. A failed rediscovery keeps the old client, which may
+     * still serve reads.
      *
      * @param  int|null  $database  The database to open it on; null for the configured one.
      */
     protected function refreshClient(?RecoveryDeadline $deadline, ?int $database): ?string
     {
+        $client = $this->newMaster;
+        $this->newMaster = null;
+
         try {
-            $this->replaceClient(($this->rediscover)(true, $deadline, null, $database));
+            $this->replaceClient($client ?? ($this->rediscover)(true, $deadline, null, $database));
         } catch (Throwable $exception) {
             return $exception->getMessage();
         }

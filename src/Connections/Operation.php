@@ -35,11 +35,13 @@ class Operation
      *                             for a subscription, which a retry does not repeat.
      * @param  float|null  $wait  A blocking pop's timeout in seconds; null for everything else.
      * @param  bool  $repeatable  Whether it does no harm twice, so that one that may have run is repeated.
+     * @param  int|null  $database  The database it began on; null for the configured one.
      */
     public function __construct(
         public readonly ?string $name,
         public readonly ?float $wait = null,
         public readonly bool $repeatable = false,
+        public readonly ?int $database = null,
     ) {}
 
     /**

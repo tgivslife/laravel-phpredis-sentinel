@@ -257,21 +257,21 @@ final class RetryOutcomeTest extends TestCase
     }
 
     /**
-     * A client with a name whose pipeline was refused is closed, and rebuilt before the retry if the rediscovery
-     * failed. If that fails too, the second attempt has sent nothing, unlike the first.
+     * A client with a name whose pipeline was refused is closed. The retry has the client that was opened to see
+     * whether the master has moved, so it does not fail if no sentinel answers any more.
      */
-    public function test_an_attempt_left_without_a_client_did_not_run_though_the_one_before_it_may_have(): void
+    public function test_a_pipeline_refused_by_a_master_that_has_moved_needs_no_second_rediscovery(): void
     {
         $refused = new LosingClient(new RedisException('NOREPLICAS Not enough good replicas to write.'), 'exec', errorReply: true, received: 4);
         $connection = $this->connection($refused, [
-            new LosingClient(null), // Answers whether the master has moved.
-            new RedisException('Connection refused'),
+            $found = new LosingClient(null),
             new RedisException('Connection refused'),
         ], named: true);
 
         $connection->pipeline(static fn (object $pipeline): mixed => $pipeline->incr('runs'));
 
-        $this->assertSame(['pipeline may have run', 'pipeline did not run'], $this->outcomes());
+        $this->assertSame(['pipeline may have run'], $this->outcomes());
+        $this->assertSame($found, $connection->client());
     }
 
     /**
