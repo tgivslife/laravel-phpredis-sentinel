@@ -14,6 +14,7 @@ Laravel's `phpredis` client connects to one address. After a failover, that addr
 - [Subscriptions](#subscriptions)
 - [Health checks](#health-checks)
 - [Errors and logs](#errors-and-logs)
+- [What you can rely on](#what-you-can-rely-on)
 - [Development](#development)
 
 ## Requirements
@@ -313,6 +314,17 @@ Redis sentinel connection [default]: the master has moved, continuing on 10.0.0.
 ```
 
 The time the channel takes counts towards `retry_deadline`, so a slow one leaves less for the retries. An error in it is ignored, so that it doesn't stop a recovery.
+
+## What you can rely on
+
+Until version 1.0, a new minor version, such as 0.2, can change anything. The [changelog](CHANGELOG.md) says what, and Composer doesn't install it for `^0.1`. A patch version, such as 0.1.1, keeps:
+
+- the settings in this README, with their meaning and their defaults
+- the public methods of the classes marked `@api`: `PhpRedisSentinel`, `SentinelClientFactory` and the service provider
+- the three exceptions above, the classes they extend, and `$anySentinelAnswered` on `SentinelDiscoveryException`, which tells whether any sentinel answered
+- the connection's `unsubscribe()` and `punsubscribe()`, and its parent class, Laravel's `PhpRedisConnection`
+
+Anything else can change in any version: the texts of errors and logs, protected members, and classes marked `@internal`. No class is final, so you can extend them all, but an update can then break your code.
 
 ## Development
 
