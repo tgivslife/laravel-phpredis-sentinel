@@ -11,6 +11,9 @@
 #
 # REDIS_VERSION picks the Redis version, 7.4 unless it is set: `8.2`, or `8` for the newest 8.x. The tests recreate
 # servers that run another version than the one they are started with.
+#
+# PHPREDIS_VERSION picks the phpredis of the test container, 6.3.0 unless it is set, the lowest the package supports:
+# `6.4.0`, or `stable` for the newest on PECL when the image is built. Each has an image of its own.
 
 name: laravel-phpredis-sentinel
 
@@ -175,8 +178,11 @@ services:
   # The test image, under the name the `php` service builds it as: started from inside the test container, `certs`
   # finds it built there, and builds nothing itself.
   certs:
-    image: laravel-phpredis-sentinel-php
-    build: php
+    image: &test-image laravel-phpredis-sentinel-php:${PHPREDIS_VERSION:-6.3.0}
+    build: &test-build
+      context: php
+      args:
+        PHPREDIS_VERSION: ${PHPREDIS_VERSION:-6.3.0}
     profiles: [ 'tls' ]
     network_mode: none
     command: [ 'php', '/usr/local/bin/make-certs.php', '/certs' ]
@@ -236,8 +242,8 @@ services:
   # Docker socket, which gives it control of every container on the host, not only these. It does not wait for the
   # servers: the integration tests reset them from whatever state they are in, paused and stopped included.
   php:
-    image: laravel-phpredis-sentinel-php
-    build: php
+    image: *test-image
+    build: *test-build
     profiles: [ 'tests' ]
     network_mode: service:network
     working_dir: /package
@@ -245,6 +251,8 @@ services:
       INTEGRATION_CONTAINER: 1
       # The tests check the servers' version against it, and reset them with the same one.
       REDIS_VERSION: ${REDIS_VERSION:-7.4}
+      # For the `certs` service, started from inside this container and run from the same image.
+      PHPREDIS_VERSION: ${PHPREDIS_VERSION:-6.3.0}
       # Composer's own variable: with 1, the Horizon tests install their application with the lowest versions it allows.
       COMPOSER_PREFER_LOWEST: ${COMPOSER_PREFER_LOWEST:-0}
     volumes:

@@ -318,7 +318,7 @@ composer test:horizon
 composer servers:stop
 ```
 
-The servers run Redis 7.4. Set the environment variable `REDIS_VERSION` for all of these commands to use another version: `7.2`, `8.2`, or `8` for the newest 8.x.
+The servers run Redis 7.4. Set the environment variable `REDIS_VERSION` for all of these commands to use another version: `7.2`, `8.2`, or `8` for the newest 8.x. The tests run on phpredis 6.3.0, the lowest version supported. `PHPREDIS_VERSION` sets another: `6.4.0`, or `stable` for the newest.
 
 Laravel Horizon requires `ext-pcntl` and `ext-posix`. `composer.json` declares both as platform overrides, for this package's development install only, so that `composer install` works on Windows too.
 

@@ -47,7 +47,9 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      */
     protected const array RETRYABLE_COMMANDS = [
         ...parent::RETRYABLE_COMMANDS,
+        'bitrangeintarray',
         'command',
+        'digest',
         'echo',
         'eval_ro',
         'evalsha_ro',
@@ -73,10 +75,12 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         'pubsub',
         'role',
         'scan',
+        'sdiffcard',
         'select',
         'sintercard',
         'sort_ro',
         'sscan',
+        'sunioncard',
         'touch',
         'unwatch',
         'vcard',
@@ -290,7 +294,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
     /**
      * Whether the failure is the client's own: it lost its socket, or the failure is its last error reply.
      *
-     * A send cut off midway leaves neither sign. phpredis reports it as a notice, which names its method.
+     * A send cut off midway leaves neither sign on phpredis 6.3, which reports it as a notice that names its method.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      */

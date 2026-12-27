@@ -112,6 +112,14 @@ abstract class IntegrationTestCase extends TestCase
     }
 
     /**
+     * Whether phpredis refuses every command on a client after a send that failed, until it is rebuilt: 6.3 reconnects.
+     */
+    protected static function phpredisGivesUpAfterAFailedSend(): bool
+    {
+        return version_compare((string) phpversion('redis'), '6.4.0', '>=');
+    }
+
+    /**
      * Wait, up to a second, until both replicas acknowledge what the connection wrote, so a failover loses none of it.
      */
     protected function assertOnBothReplicas(PhpRedisSentinelConnection $connection): void

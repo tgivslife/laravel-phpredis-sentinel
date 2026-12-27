@@ -21,7 +21,8 @@ concurrency:
 env:
   minimum_php: '8.3'
   extensions: dom, curl, libxml, mbstring, zip, fileinfo, sqlite3, pdo_sqlite
-  # The declared floor (ext-redis ^6.3). Jobs that test the newest dependencies take the newest phpredis instead.
+  # The declared floor (ext-redis ^6.3). Jobs that test the newest dependencies take the newest phpredis instead, and
+  # those with servers take theirs from docker/compose.yaml.
   minimum_redis: redis-6.3.0
 
 jobs:
@@ -201,9 +202,11 @@ jobs:
         redis: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["7.2", "7.4", "8.2", "8"]' || '["7.4", "8"]') }}
         tests: [failover, the rest]
 
-    # Read by docker/compose.yaml. Every test checks that the servers run this version.
+    # Read by docker/compose.yaml. Every test checks that the servers run this Redis version. The run on 7.4 has the
+    # lowest phpredis the package supports, compose.yaml's default, and the others the newest.
     env:
       REDIS_VERSION: ${{ matrix.redis }}
+      PHPREDIS_VERSION: ${{ matrix.redis != '7.4' && 'stable' || '' }}
 
     steps:
       - name: Checkout code
@@ -236,8 +239,10 @@ jobs:
         redis: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["7.2", "7.4", "8.2", "8"]' || '["7.4", "8"]') }}
         versions: [lowest, newest]
 
+    # As in the integration job.
     env:
       REDIS_VERSION: ${{ matrix.redis }}
+      PHPREDIS_VERSION: ${{ matrix.redis != '7.4' && 'stable' || '' }}
 
     steps:
       - name: Checkout code

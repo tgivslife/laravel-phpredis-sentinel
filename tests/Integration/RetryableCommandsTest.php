@@ -34,12 +34,26 @@ final class RetryableCommandsTest extends IntegrationTestCase
     private const array OVER_A_READ = ['getwithmeta', 'hgetwithmeta'];
 
     /**
+     * Commands that block, but are no pops: they wait for replicas, or take their wait as an option.
+     */
+    private const array NO_POPS = ['wait', 'waitaof', 'xread', 'xreadgroup'];
+
+    /**
      * The commands that older servers among those tested don't have, by the Redis version they came with.
      */
     private const array CAME_WITH = [
         '7.4' => ['hexpiretime', 'hpexpiretime', 'hpttl', 'httl'],
         '8.0' => ['vcard', 'vdim', 'vemb', 'vgetattr', 'vinfo', 'vismember', 'vlinks', 'vrandmember', 'vsim'],
-        '8.4' => ['vrange'],
+        '8.4' => ['digest', 'vrange'],
+        '8.10' => ['sdiffcard', 'sunioncard'],
+        '8.12' => ['bitrangeintarray'],
+    ];
+
+    /**
+     * The commands that older phpredis versions have no method for, by the version they came with.
+     */
+    private const array PHPREDIS_HAS_SINCE = [
+        '6.4.0' => ['bitrangeintarray', 'digest', 'sdiffcard', 'sunioncard'],
     ];
 
     public function test_they_are_phpredis_methods_and_the_server_flags_them_as_reads(): void
@@ -48,7 +62,15 @@ final class RetryableCommandsTest extends IntegrationTestCase
         $methods = $this->phpredisMethods();
         $retryable = $this->retryableCommands();
 
-        $this->assertSame([], array_diff($retryable, $methods), 'no method of phpredis');
+        $missing = array_diff($retryable, $methods);
+
+        foreach (self::PHPREDIS_HAS_SINCE as $version => $commands) {
+            if (version_compare((string) phpversion('redis'), $version, '<')) {
+                $missing = array_diff($missing, $commands);
+            }
+        }
+
+        $this->assertSame([], $missing, 'no method of phpredis');
         $this->assertSame(array_unique($retryable), $retryable);
 
         $others = array_filter($retryable, static fn (string $command): bool => ! in_array('readonly', $flags[$command] ?? [], true));
@@ -68,6 +90,18 @@ final class RetryableCommandsTest extends IntegrationTestCase
         $reads = array_keys(array_filter($this->commandFlags(), static fn (array $flags): bool => in_array('readonly', $flags, true)));
 
         $this->assertSame([], array_values(array_diff(array_intersect($this->phpredisMethods(), $reads), $this->retryableCommands())));
+    }
+
+    /**
+     * One missing from them would be cut off at the read timeout, and not sent again.
+     */
+    public function test_every_command_of_phpredis_that_the_server_flags_as_blocking_is_run_as_a_blocking_pop(): void
+    {
+        $blocking = array_keys(array_filter($this->commandFlags(), static fn (array $flags): bool => in_array('blocking', $flags, true)));
+        $pops = (new ReflectionClassConstant(PhpRedisSentinelConnection::class, 'BLOCKING_TIMEOUTS'))->getValue();
+        $this->assertIsArray($pops);
+
+        $this->assertSame([], array_values(array_diff(array_intersect($this->phpredisMethods(), $blocking), array_keys($pops), self::NO_POPS)));
     }
 
     /**

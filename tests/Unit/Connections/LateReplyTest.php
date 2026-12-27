@@ -190,19 +190,22 @@ final class LateReplyTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{bool, int}>
+     * @return iterable<string, array{bool, bool, int}>
      */
     public static function names(): iterable
     {
-        // whether the connection names its clients, the rediscoveries the next command makes: a reconnect loses the name
-        yield 'named' => [true, 1];
-        yield 'unnamed' => [false, 0];
+        // whether the connection names its clients, whether phpredis closes the socket itself, as 6.4 does, and the
+        // rediscoveries the next command makes: a reconnect loses the name
+        yield 'named' => [true, false, 1];
+        yield 'unnamed' => [false, false, 0];
+        yield 'named, closed by phpredis' => [true, true, 1];
+        yield 'unnamed, closed by phpredis' => [false, true, 0];
     }
 
     #[DataProvider('names')]
-    public function test_a_cut_reply_that_is_not_retried_is_raised_as_it_came_and_the_next_command_gets_its_own(bool $named, int $rediscoveries): void
+    public function test_a_cut_reply_that_is_not_retried_is_raised_as_it_came_and_the_next_command_gets_its_own(bool $named, bool $closed, int $rediscoveries): void
     {
-        $client = $this->lateClient(self::CUT_ARRAY);
+        $client = $closed ? new LosingClient(new RedisException(self::CUT_ARRAY)) : $this->lateClient(self::CUT_ARRAY);
         $connection = $this->connection($client, named: $named);
 
         $this->assertSame(self::CUT_ARRAY, $this->thrownBy(fn () => $connection->eval('return {1, 2}', 0))?->getMessage());

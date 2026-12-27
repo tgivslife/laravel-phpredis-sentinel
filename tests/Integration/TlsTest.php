@@ -214,7 +214,7 @@ final class TlsTest extends IntegrationTestCase
 
     /**
      * The callback's commands go to phpredis directly, so the connection does not see the false. The sign is the EXEC,
-     * which OpenSSL refuses to send.
+     * which OpenSSL refuses to send, or phpredis itself from 6.4 on.
      */
     public function test_a_transaction_whose_master_hangs_during_a_large_write_is_replayed_on_the_new_master(): void
     {
@@ -238,13 +238,13 @@ final class TlsTest extends IntegrationTestCase
             Servers::resetTls();
         }
 
-        $this->assertStringContainsString('bad length', $this->logger->warnings()[0]);
+        $this->assertStringContainsString(self::phpredisGivesUpAfterAFailedSend() ? 'went away' : 'bad length', $this->logger->warnings()[0]);
         $this->assertStringContainsString(', transaction did not run, ', $this->logger->warnings()[0]);
     }
 
     /**
      * With no sentinel answering, the connection goes on with the client it has. The master holds half a SET from it,
-     * and would take the next one for the rest of the value.
+     * and would take the next one for the rest of the value. phpredis 6.4 refuses that one, until a sentinel answers.
      */
     public function test_a_large_write_cut_off_halfway_does_not_take_in_the_next_one(): void
     {
@@ -265,6 +265,18 @@ final class TlsTest extends IntegrationTestCase
             Servers::unpause(self::TLS_MASTER);
 
             $value = str_repeat('b', self::LARGE_VALUE_BYTES);
+
+            if (self::phpredisGivesUpAfterAFailedSend()) {
+                try {
+                    $connection->set('big', $value);
+                    $this->fail('Expected phpredis to refuse the write.');
+                } catch (SentinelFailoverException $exception) {
+                    $this->assertStringContainsString('went away', $exception->getMessage());
+                }
+
+                Servers::unpause(...self::TLS_SENTINELS);
+            }
+
             $this->assertTrue($connection->set('big', $value));
             // Not assertSame(), which would print both values.
             $this->assertTrue($connection->get('big') === $value, 'the second value, whole');

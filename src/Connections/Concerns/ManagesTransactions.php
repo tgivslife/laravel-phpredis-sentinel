@@ -388,7 +388,8 @@ trait ManagesTransactions
      * is refused.
      *
      * Left open, phpredis's destructor would send a DISCARD later, and fail in whatever the application runs by then.
-     * Closed and used again, its next transaction would wait for the replies to what was queued in this one.
+     * Closed and used again with phpredis 6.3, its next transaction would wait for the replies to what was queued in
+     * this one.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      * @param  bool  $retried  Whether the retry loop takes the failure on, rediscovering first.

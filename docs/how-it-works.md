@@ -136,7 +136,7 @@ When a reply is lost, nobody can tell whether the command ran. So a write that m
 - **Reads.** These are the commands Redis flags as read-only. A command with subcommands that write, such as `CONFIG`, is not among them, nor are scripts and raw commands, as the connection cannot tell what they do.
 - **Commands that only concern the connection,** which a retry makes anew.
 - **Blocking pops.** A crash nearly always finds one waiting, with nothing taken, and every idle consumer would fail. If it had taken an element, that one is lost whether or not the pop is sent again, and the next pop takes another. Nothing is handed out twice.
-- **Scans,** but from the start. A cursor is a position in one server's hash table, and each Redis process seeds its hash at random. Keys that were already returned may come back. A cursor of 0 is left as it is, since it ends a scan without asking Redis.
+- **Scans,** but from the start. A cursor is a position in one server's hash table, and each Redis process seeds its hash at random. Keys that were already returned may come back. A cursor of 0 is left as it is, since it ends a scan without asking Redis. phpredis 6.4's `bless('SCAN')` is not one of them: the iterator it returns asks phpredis for each page, so a failure there is raised.
 
 ### Did it run?
 
@@ -169,7 +169,7 @@ A client that is replaced is not closed. Its socket may be a persistent one that
 
 - **What is still open is ended as far as the socket allows.** A transaction is discarded, a pipeline is dropped, and a `WATCH` is ended, since a persistent socket would carry it into the next connection.
 - **A refusal that is no failover discards the transaction too.** The caller's sequence ends there, and may have no cleanup: left open, the transaction would queue every later command for good. Redis has flagged it by then, so its `EXEC` could only abort. A caller that catches the refusal and goes on queuing runs those commands outside a transaction, and its `exec()` answers false. A failure that doesn't come from Redis or phpredis leaves the transaction to the caller.
-- **If the discard doesn't get through, or is refused,** the client is closed, and the next operation rebuilds it. An ACL user may lack the permission for `DISCARD`, for example. phpredis still has the transaction open then, and its destructor would send another `DISCARD`, in whatever the application runs by that time. Closing alone is not enough: in its next transaction, phpredis would also wait for the replies to what was queued in this one, until the read timeout.
+- **If the discard doesn't get through, or is refused,** the client is closed, and the next operation rebuilds it. An ACL user may lack the permission for `DISCARD`, for example. phpredis still has the transaction open then, and its destructor would send another `DISCARD`, in whatever the application runs by that time. Closing alone is not enough: in its next transaction, phpredis 6.3 would also wait for the replies to what was queued in this one, until the read timeout.
 
 **After a callback that fails,** what it was given is discarded, on the client it was opened on. That may no longer be the connection's client, since a callback that carries on after a failed call gets a rebuilt one. For a transaction nested in a pipeline, that drops the whole outer pipeline, as under Laravel. After a socket failure nothing is discarded: phpredis would reconnect to the client's address, after a failover the old master's, and log in there.
 
@@ -182,19 +182,21 @@ A client that is replaced is not closed. Its socket may be a persistent one that
 
 ## Replies left unread
 
-A client that has not read a whole reply, or not sent a whole command, is out of step with its server. The next command would get the wrong reply, or be stored in the value of the one before it. Such a client is closed. phpredis reconnects it on its next command, to a socket with nothing left on it.
+A client that has not read a whole reply, or not sent a whole command, is out of step with its server. The next command would get the wrong reply, or be stored in the value of the one before it. Such a client is closed, unless phpredis 6.4 has already closed it. phpredis reconnects it on its next command, to a socket with nothing left on it.
 
 **When it happens:**
 
-- A send fails midway, or a value stops halfway. For some commands, `EVAL`, raw ones and the scans among them, phpredis leaves the socket open even when no reply comes in time at all. An error reply is a whole one, and its text is phpredis's last error, so any other `RedisException` counts. phpredis's warnings about a call's arguments don't, as nothing was sent.
+- A send fails midway, or a value stops halfway. For some commands, `EVAL`, raw ones and the scans among them, phpredis 6.3 leaves the socket open even when no reply comes in time at all. An error reply is a whole one, and its text is phpredis's last error, so any other `RedisException` counts. phpredis's warnings about a call's arguments don't, as nothing was sent.
 - A pipeline holds a transaction that is refused. phpredis expects `QUEUED` for each command and stops at the first refusal, leaving the rest unread. The refusal is raised (`NOREPLICAS`, `READONLY`), or answered with false (an error that starts with `ERR`).
 - A pipeline that `pipeline()` handed back open is sent on phpredis directly. The connection never sees its `EXEC`, so it looks at phpredis's last error at its next operation. Any error counts there, as a needless close costs only a reconnect.
 
 **Over TLS, a send that is cut off may not be reported at all.** PHP says nothing when the server stops reading and the read timeout passes, and phpredis only answers false. Such a send lasts the read timeout at least, and a `PING` tells it from a reply that really is false, because OpenSSL refuses the `PING` at once. Inside a transaction the `PING` would be queued, and isn't needed, as a queued command never answers false.
 
-One case is not caught: a command sent on phpredis directly, in a `transaction()` callback for example. The next command fails, and the transaction is replayed, unless the server reads on before it and it is as long or longer. It then ends up in the first one's value, and its own end reaches the server as separate commands, which spoil the transaction. It is replayed, or answers false with nothing stored. Only an end of blank lines, which Redis skips, lets it run.
+With phpredis 6.3, one case is not caught: a command sent on phpredis directly, in a `transaction()` callback for example. The next command fails, and the transaction is replayed, unless the server reads on before it and it is as long or longer. It then ends up in the first one's value, and its own end reaches the server as separate commands, which spoil the transaction. It is replayed, or answers false with nothing stored. Only an end of blank lines, which Redis skips, lets it run.
 
 **Closing is enough.** A failure that is retried is followed by a rediscovery anyway. Otherwise the master is still the same, and the client is marked for a rebuild only if it has a name, since phpredis sends AUTH and SELECT again when it reconnects, but not CLIENT SETNAME.
+
+**After a send that failed, phpredis 6.4 doesn't reconnect the client.** It refuses every later command with `went away`, as all versions do once a connection has dropped. The failure is retried or marks the client for a rebuild, so the next operation has a new one. Only while no sentinel answers do the commands go on failing, where phpredis 6.3 would reconnect.
 
 **Persistent sockets are closed too.** With phpredis's pooling turned off, every persistent client with the same host and persistent ID uses one socket, and closing it crashes PHP on another's next command, as phpredis's own close after a read error does. Left open, the unread replies would outlive the connection, and every later one with that persistent ID would read them.
 
@@ -204,9 +206,9 @@ A listener of Laravel's command events runs before a failed `EXEC` closes the cl
 
 A blocking pop waits longer than the read timeout by design. One with a timeout gets that timeout plus the configured read timeout as headroom. One without a timeout runs as a series of finite pops, each as long as the read timeout: lifting the read timeout instead would leave a hung master unnoticed. If the read timeout has no limit, 2 seconds take its place, or the headroom would end the read before the wait does, and a slice would never end.
 
-**Hidden errors.** phpredis throws some error replies (`READONLY`, `UNBLOCKED`) for `brpoplpush` and `blmove`, and returns the rest as false. For the other six pops it returns them all as an empty reply, with the text only in `getLastError()`. Among them are `READONLY` from a node that is no longer the master, and `UNBLOCKED … instance state changed` from a master that was demoted by a plain `REPLICAOF`. Those that mean a failover are raised and retried. Any other, such as `WRONGTYPE`, stays an empty reply, as in Laravel. The text outlives later commands, so it is cleared before each pop.
+**Hidden errors.** phpredis throws some error replies (`READONLY`, `UNBLOCKED`) for `brpoplpush` and `blmove`, and returns the rest as false. For the other pops it returns them all as an empty reply, with the text only in `getLastError()`. Among them are `READONLY` from a node that is no longer the master, and `UNBLOCKED … instance state changed` from a master that was demoted by a plain `REPLICAOF`. Those that mean a failover are raised and retried. Any other, such as `WRONGTYPE`, stays an empty reply, as in Laravel. The text outlives later commands, so it is cleared before each pop.
 
-The timeout is found by its position, or by phpredis's name for it in a call with named arguments, such as `blmove(..., timeout: 5)`. A numeric string counts only where phpredis takes one: `brpoplpush`, `blmove`, `blmpop` and `bzmpop` wait it out, and the others refuse it at once.
+The timeout is found by its position, or by phpredis's name for it in a call with named arguments, such as `blmove(..., timeout: 5)`. A numeric string counts only where phpredis takes one: `brpoplpush`, `blmove`, `blmovem`, `blmpop` and `bzmpop` wait it out, and the others refuse it at once.
 
 ## Subscriptions
 

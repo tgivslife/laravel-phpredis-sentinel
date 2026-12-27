@@ -27,6 +27,7 @@ trait RunsBlockingPops
      */
     protected const array BLOCKING_TIMEOUTS = [
         'blmove' => [4, 'timeout'],
+        'blmovem' => [4, 'timeout'],
         'blmpop' => [0, 'timeout'],
         'blpop' => [-1, 'timeout_or_key'],
         'brpop' => [-1, 'timeout_or_key'],
@@ -44,8 +45,8 @@ trait RunsBlockingPops
     /**
      * Where a blocking pop's timeout sits in its arguments, and its value in seconds; null for any other command.
      *
-     * A numeric string counts only where phpredis takes one: brpoplpush, blmove, blmpop and bzmpop wait it out,
-     * while the pops that take their timeout last refuse it at once, and are left to do so.
+     * A numeric string counts only where phpredis takes one: the pops that take their timeout last refuse it at once,
+     * and are left to do so, while the others wait it out.
      *
      * A timeout too long to measure counts as the longest wait there is, and Redis is still sent the one given.
      *
@@ -128,7 +129,8 @@ trait RunsBlockingPops
     }
 
     /**
-     * Whether a blocking pop came back empty: `[]` from the pops that take their timeout last, `false` from the rest.
+     * Whether a blocking pop came back empty: `[]` from blmovem and the pops that take their timeout last, `false` from
+     * the rest.
      */
     protected static function isEmptyReply(mixed $result): bool
     {

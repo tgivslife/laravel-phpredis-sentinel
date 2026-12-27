@@ -1357,6 +1357,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             'bzpopmax' => ['bzpopmax', [['z'], 3], 5.0, [], []],
             'brpoplpush' => ['brpoplpush', ['src', 'dst', 3], 5.0, false, false],
             'blmove' => ['blmove', ['src', 'dst', 'LEFT', 'RIGHT', 3], 5.0, false, false],
+            'blmovem' => ['blmovem', ['src', 'dst', 'LEFT', 'RIGHT', 3], 5.0, [], []],
             'blmpop' => ['blmpop', [3, ['q'], 'LEFT', 1], 5.0, false, false],
             'bzmpop' => ['bzmpop', [3, ['z'], 'MIN', 1], 5.0, false, false],
             'a float timeout' => ['blpop', [['q'], 0.5], 2.5, [], null],
@@ -1369,6 +1370,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             'bzpopmax, named' => ['bzpopmax', ['timeout_or_key' => 3, 'key' => ['z']], 5.0, [], []],
             'brpoplpush, named' => ['brpoplpush', ['src', 'dst', 'timeout' => 3], 5.0, false, false],
             'blmove, named' => ['blmove', ['src', 'dst', 'LEFT', 'RIGHT', 'timeout' => 3], 5.0, false, false],
+            'blmovem, named' => ['blmovem', ['src', 'dst', 'LEFT', 'RIGHT', 'timeout' => 3], 5.0, [], []],
             'blmpop, named' => ['blmpop', ['keys' => ['q'], 'from' => 'LEFT', 'timeout' => 3], 5.0, false, false],
             'bzmpop, named' => ['bzmpop', ['timeout' => 3, 'keys' => ['z'], 'from' => 'MIN'], 5.0, false, false],
         ];
@@ -1398,12 +1400,17 @@ final class PhpRedisSentinelConnectionTest extends TestCase
     }
 
     /**
-     * A name phpredis changes would no longer be found, and the pop be cut off at the read timeout.
+     * A name phpredis changes would no longer be found, and the pop be cut off at the read timeout. phpredis has
+     * blmovem() since 6.4.
      */
     public function test_the_timeouts_are_looked_up_by_phpredis_own_names(): void
     {
         /** @var array<string, array{int, string}> $timeouts */
         $timeouts = (new ReflectionClassConstant(PhpRedisSentinelConnection::class, 'BLOCKING_TIMEOUTS'))->getValue();
+
+        if (version_compare((string) phpversion('redis'), '6.4.0', '<')) {
+            unset($timeouts['blmovem']);
+        }
 
         foreach ($timeouts as $method => [$position, $name]) {
             $parameters = (new ReflectionMethod(Redis::class, $method))->getParameters();
@@ -1732,6 +1739,7 @@ final class PhpRedisSentinelConnectionTest extends TestCase
             'bzpopmax' => ['bzpopmax', [['z'], 0], [['z'], 2.0], []],
             'brpoplpush' => ['brpoplpush', ['src', 'dst', 0], ['src', 'dst', 2.0], false],
             'blmove' => ['blmove', ['src', 'dst', 'LEFT', 'RIGHT', 0], ['src', 'dst', 'LEFT', 'RIGHT', 2.0], false],
+            'blmovem' => ['blmovem', ['src', 'dst', 'LEFT', 'RIGHT', 0], ['src', 'dst', 'LEFT', 'RIGHT', 2.0], []],
             'blmpop' => ['blmpop', [0, ['q'], 'LEFT', 1], [2.0, ['q'], 'LEFT', 1], false],
             'bzmpop' => ['bzmpop', [0, ['z'], 'MIN', 1], [2.0, ['z'], 'MIN', 1], false],
             'a float 0' => ['blpop', [['q'], 0.0], [['q'], 2.0], []],

@@ -88,23 +88,22 @@ trait DetectsUnreadReplies
     /**
      * Close a client that may hold replies phpredis never read, which later commands would read as their own.
      *
-     * phpredis reconnects it on its next command, but without its name, so a named one is rebuilt instead.
+     * phpredis reconnects it on its next command, but without its name, so a named one is rebuilt instead. So is one
+     * that phpredis has closed itself, as 6.4 does after a reply it cannot read.
      *
      * @param  Redis  $client  Untyped, as Laravel's `$client` property is.
      * @param  bool  $retried  Whether the retry loop takes the failure on, rediscovering first.
      */
     protected function giveUpOutOfStep($client, bool $retried = false): void
     {
-        if (! $client->isConnected()) {
-            return;
-        }
+        if ($client->isConnected()) {
+            // Closed, it no longer tells.
+            if ($client === $this->client) {
+                $this->noteDatabase();
+            }
 
-        // Closed, it no longer tells.
-        if ($client === $this->client) {
-            $this->noteDatabase();
+            static::bestEffort(fn () => $client->close());
         }
-
-        static::bestEffort(fn () => $client->close());
 
         if (! $retried && $this->named && $client === $this->client) {
             $this->clientIsStale = true;
