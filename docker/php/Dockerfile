@@ -1,17 +1,28 @@
-# The Linux environment the tests run in against the servers: PHP 8.5 on Debian, where the Linux error messages were
+# The Linux environment the tests run in against the servers: PHP on Debian, where the Linux error messages were
 # measured (glibc words some socket errors differently from Alpine's musl), phpredis in the version asked for, pcntl
 # and posix, Composer, and the Docker CLI, which drives the servers through the host's Docker socket.
-FROM php:8.5-cli-trixie
+
+# A PHP version, such as 8.5: see compose.yaml.
+ARG PHP_VERSION
+FROM php:${PHP_VERSION}-cli-trixie
 
 # A phpredis release, such as 6.3.0, or `stable` for the newest on PECL: see compose.yaml.
 ARG PHPREDIS_VERSION
 
+# From PHP 8.6 on, the image has neither `pecl` nor mbstring, which Laravel needs: phpredis is built from its source on
+# PECL instead, and mbstring where it is missing.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends unzip \
+    && apt-get install --yes --no-install-recommends libonig-dev unzip \
     && rm -rf /var/lib/apt/lists/* \
-    && pecl install "redis-$PHPREDIS_VERSION" \
-    && docker-php-ext-enable redis \
-    && docker-php-ext-install pcntl \
+    && docker-php-source extract \
+    && if [ "$PHPREDIS_VERSION" = stable ]; then PHPREDIS_VERSION=$(curl -fsSL https://pecl.php.net/rest/r/redis/stable.txt); fi \
+    && curl -fsSL "https://pecl.php.net/get/redis-$PHPREDIS_VERSION.tgz" --output /tmp/redis.tgz \
+    && mkdir /usr/src/php/ext/redis \
+    && tar -xzf /tmp/redis.tgz --directory /usr/src/php/ext/redis --strip-components=1 \
+    && rm /tmp/redis.tgz \
+    && docker-php-ext-install pcntl redis \
+    && if ! php -m | grep -qx mbstring; then docker-php-ext-install mbstring; fi \
+    && docker-php-source delete \
     && mv "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini"
 
 # Run by the `certs` service, from this image: a script bind-mounted instead would not be found when Compose runs in

@@ -111,7 +111,7 @@ Two messages are left out on purpose:
 - `Failed to enable crypto` names no cause, and a TLS setup that is refused reads the same as a server that closed the connection.
 - `NOREPLICAS` comes from a new master too, until a replica has synced. That can outlast any budget, so a retry would only add the deadline to every write. It is retried in one case only: see [NOREPLICAS](#noreplicas).
 
-phpredis reports some failed sends as a PHP notice, which Laravel's error handler turns into an `ErrorException`, so those are judged by their message too.
+phpredis reports some failed sends as a PHP notice, or as a warning from PHP 8.6 on. Laravel's error handler turns either into an `ErrorException`, so those are judged by their message too.
 
 ## Errors
 

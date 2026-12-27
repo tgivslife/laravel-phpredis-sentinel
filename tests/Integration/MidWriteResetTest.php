@@ -13,9 +13,10 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 /**
  * A connection reset in the middle of a write, on Linux: the master's `proto-max-bulk-len`, lowered to 1 MB, makes it
  * reject an 8 MB SET and close the connection while phpredis is still sending. phpredis then raises no exception: it
- * returns `false` with an E_NOTICE, "Send of N bytes failed with errno=104 Connection reset by peer".
+ * returns `false`, and PHP reports "Send of N bytes failed with errno=104 Connection reset by peer", as a notice until
+ * PHP 8.5 and as a warning from 8.6 on.
  *
- * Only an error handler that turns the notice into an exception, as Laravel's does, lets the package see the failure.
+ * Only an error handler that turns either into an exception, as Laravel's does, lets the package see the failure.
  */
 final class MidWriteResetTest extends IntegrationTestCase
 {
@@ -121,17 +122,17 @@ final class MidWriteResetTest extends IntegrationTestCase
     }
 
     /**
-     * The limit the package cannot cover: under an error handler that only records the notice, the write returns
+     * The limit the package cannot cover: under an error handler that only records the report, the write returns
      * `false`, nothing is retried, and the value is lost without an exception.
      */
     public function test_without_laravels_error_handler_the_write_is_lost_without_an_exception(): void
     {
         $this->withTheBulkLimitLowered(function (): void {
             $connection = $this->sentinelConnection();
-            $notices = [];
+            $reports = [];
 
-            set_error_handler(function (int $level, string $message) use (&$notices): bool {
-                $notices[] = [$level, $message];
+            set_error_handler(function (int $level, string $message) use (&$reports): bool {
+                $reports[] = [$level, $message];
 
                 return true;
             });
@@ -143,9 +144,9 @@ final class MidWriteResetTest extends IntegrationTestCase
             }
 
             $this->assertFalse($written);
-            $this->assertCount(1, $notices);
-            $this->assertSame(E_NOTICE, $notices[0][0]);
-            $this->assertStringContainsString('errno=104 Connection reset by peer', $notices[0][1]);
+            $this->assertCount(1, $reports);
+            $this->assertSame(PHP_VERSION_ID >= 80600 ? E_WARNING : E_NOTICE, $reports[0][0]);
+            $this->assertStringContainsString('errno=104 Connection reset by peer', $reports[0][1]);
             $this->assertSame([], $this->logger->warnings(), 'nothing retried');
             $this->assertSame(0, Servers::node(Servers::MASTER)->exists('big'), 'the write is lost');
         });

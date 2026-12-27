@@ -19,12 +19,12 @@ Laravel's `phpredis` client connects to one address. After a failover, that addr
 
 ## Requirements
 
-- PHP 8.3, 8.4 or 8.5
+- PHP 8.3 to 8.6
 - Laravel 13.46 or later
-- The `redis` extension (phpredis) 6.3 or later
+- The `redis` extension (phpredis) 6.3 or later; PHP 8.6 needs 6.4 or later
 - Redis with Sentinel; the package is tested with Redis 7.2, 7.4, 8.2 and the newest 8.x
 
-Use PHP 8.3, 8.4.27 or later, or 8.5.12 or later for queue workers. Other 8.4 and 8.5 releases can [lose a signal](docs/failovers.md#workers-that-miss-a-signal).
+Use PHP 8.3, 8.4.27 or later, 8.5.12 or later, or 8.6 for queue workers. Other 8.4 and 8.5 releases can [lose a signal](docs/failovers.md#workers-that-miss-a-signal).
 
 ## Installation
 
@@ -344,7 +344,7 @@ composer test:horizon
 composer servers:stop
 ```
 
-The servers run Redis 7.4. Set the environment variable `REDIS_VERSION` for all of these commands to use another version: `7.2`, `8.2`, or `8` for the newest 8.x. The tests run on phpredis 6.3.0, the lowest version supported. `PHPREDIS_VERSION` sets another: `6.4.0`, or `stable` for the newest.
+The servers run Redis 7.4. Set the environment variable `REDIS_VERSION` for all of these commands to use another version: `7.2`, `8.2`, or `8` for the newest 8.x. The tests run on phpredis 6.3.0, the lowest version supported. `PHPREDIS_VERSION` sets another: `6.4.0`, or `stable` for the newest. They run on PHP 8.5, and `TEST_PHP_VERSION` sets another: `8.6`, which needs phpredis 6.4.0 or later.
 
 Laravel Horizon requires `ext-pcntl` and `ext-posix`. `composer.json` declares both as platform overrides, for this package's development install only, so that `composer install` works on Windows too.
 

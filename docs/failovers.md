@@ -71,7 +71,7 @@ A hang shorter than `read_timeout` only makes the command slower.
 
 ## Workers that miss a signal
 
-PHP 8.4.0 to 8.4.26 and 8.5.0 to 8.5.11 can drop a signal that arrives while a built-in function is about to throw, such as a Redis read that times out. A worker can then run past its job timeout, or ignore a request to stop. PHP 8.4.27 and 8.5.12 fix it, and 8.3 doesn't have it.
+PHP 8.4.0 to 8.4.26 and 8.5.0 to 8.5.11 can drop a signal that arrives while a built-in function is about to throw, such as a Redis read that times out. A worker can then run past its job timeout, or ignore a request to stop. PHP 8.4.27 and 8.5.12 fix it, and 8.3 and 8.6 don't have it.
 
 ## Blocking pops, streams and subscriptions
 
@@ -149,4 +149,4 @@ It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup
 - **Reading from replicas.** Every command goes to the master.
 - **Octane with Swoole, and other servers that run several requests at once in one process.** Nothing is tested there, and `withoutRetries()` applies to the whole process.
 - **Other Redis clients.** There is no Predis version, and no fallback to it.
-- **Lowering `error_reporting` below Laravel's level.** phpredis reports some failed writes only as a PHP notice, which Laravel turns into an exception. Without notices, such a write answers `false`.
+- **Lowering `error_reporting` below Laravel's level.** phpredis reports some failed writes only as a PHP notice, or as a warning from PHP 8.6 on, and Laravel turns either into an exception. Where they are switched off, such a write answers `false`.

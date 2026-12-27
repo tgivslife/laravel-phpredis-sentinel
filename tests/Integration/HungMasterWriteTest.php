@@ -9,8 +9,8 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 
 /**
  * A large write to a master that hangs: the master stops reading, the socket's buffers fill, and the send stops halfway
- * once the read timeout passes. phpredis returns `false` with an E_NOTICE, "Send of N bytes failed with errno=11
- * Resource temporarily unavailable", which Laravel's error handler turns into an exception.
+ * once the read timeout passes. phpredis returns `false` with an E_NOTICE (an E_WARNING from PHP 8.6 on), "Send of N
+ * bytes failed with errno=11 Resource temporarily unavailable", which Laravel's error handler turns into an exception.
  */
 final class HungMasterWriteTest extends IntegrationTestCase
 {

@@ -220,7 +220,8 @@ class SentinelRetryPolicy
             return $exception->anySentinelAnswered;
         }
 
-        // phpredis on Linux reports a failed mid-write send as a notice, which Laravel turns into an ErrorException.
+        // phpredis on Linux reports a failed mid-write send as a notice, or from PHP 8.6 on as a warning, which Laravel
+        // turns into an ErrorException.
         if (! $exception instanceof RedisException && ! $exception instanceof ErrorException) {
             return false;
         }

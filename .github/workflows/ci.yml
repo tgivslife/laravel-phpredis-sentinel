@@ -24,6 +24,8 @@ env:
   # The declared floor (ext-redis ^6.3). Jobs that test the newest dependencies take the newest phpredis instead, and
   # those with servers take theirs from docker/compose.yaml.
   minimum_redis: redis-6.3.0
+  # No earlier one compiles on PHP 8.6.
+  minimum_redis_php86: redis-6.4.0
 
 jobs:
   static:
@@ -37,7 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: ${{ env.minimum_php }}
           extensions: ${{ env.extensions }}, ${{ env.minimum_redis }}
@@ -79,7 +81,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: ${{ env.minimum_php }}
           extensions: ${{ env.extensions }}, ${{ env.minimum_redis }}
@@ -109,7 +111,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        php: ['8.3', '8.4', '8.5']
+        php: ['8.3', '8.4', '8.5', '8.6']
         stability: [prefer-lowest, prefer-stable]
         include:
           - os: windows-latest
@@ -123,11 +125,11 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: ${{ matrix.php }}
           # The floor with the lowest dependencies; otherwise the newest phpredis the runner's source offers.
-          extensions: ${{ env.extensions }}, ${{ matrix.stability == 'prefer-lowest' && env.minimum_redis || 'redis' }}
+          extensions: ${{ env.extensions }}, ${{ matrix.stability != 'prefer-lowest' && 'redis' || matrix.php == '8.6' && env.minimum_redis_php86 || env.minimum_redis }}
           ini-values: error_reporting=E_ALL
           tools: composer:v2
           coverage: none
@@ -203,10 +205,12 @@ jobs:
         tests: [failover, the rest]
 
     # Read by docker/compose.yaml. Every test checks that the servers run this Redis version. The run on 7.4 has the
-    # lowest phpredis the package supports, compose.yaml's default, and the others the newest.
+    # lowest phpredis the package supports, compose.yaml's default, and the others the newest. The run on `8` has the
+    # newest PHP too, and the others compose.yaml's default.
     env:
       REDIS_VERSION: ${{ matrix.redis }}
       PHPREDIS_VERSION: ${{ matrix.redis != '7.4' && 'stable' || '' }}
+      TEST_PHP_VERSION: ${{ matrix.redis == '8' && '8.6' || '' }}
 
     steps:
       - name: Checkout code
@@ -243,6 +247,7 @@ jobs:
     env:
       REDIS_VERSION: ${{ matrix.redis }}
       PHPREDIS_VERSION: ${{ matrix.redis != '7.4' && 'stable' || '' }}
+      TEST_PHP_VERSION: ${{ matrix.redis == '8' && '8.6' || '' }}
 
     steps:
       - name: Checkout code

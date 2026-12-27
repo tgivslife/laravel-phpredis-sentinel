@@ -13,7 +13,10 @@
 # servers that run another version than the one they are started with.
 #
 # PHPREDIS_VERSION picks the phpredis of the test container, 6.3.0 unless it is set, the lowest the package supports:
-# `6.4.0`, or `stable` for the newest on PECL when the image is built. Each has an image of its own.
+# `6.4.0`, or `stable` for the newest on PECL when the image is built.
+#
+# TEST_PHP_VERSION picks the PHP of the test container, 8.5 unless it is set. PHP 8.6 needs phpredis 6.4.0 or later: no
+# earlier one compiles on it. Each pair of versions has an image of its own.
 
 name: laravel-phpredis-sentinel
 
@@ -178,10 +181,11 @@ services:
   # The test image, under the name the `php` service builds it as: started from inside the test container, `certs`
   # finds it built there, and builds nothing itself.
   certs:
-    image: &test-image laravel-phpredis-sentinel-php:${PHPREDIS_VERSION:-6.3.0}
+    image: &test-image laravel-phpredis-sentinel-php:${TEST_PHP_VERSION:-8.5}-${PHPREDIS_VERSION:-6.3.0}
     build: &test-build
       context: php
       args:
+        PHP_VERSION: ${TEST_PHP_VERSION:-8.5}
         PHPREDIS_VERSION: ${PHPREDIS_VERSION:-6.3.0}
     profiles: [ 'tls' ]
     network_mode: none
@@ -251,7 +255,9 @@ services:
       INTEGRATION_CONTAINER: 1
       # The tests check the servers' version against it, and reset them with the same one.
       REDIS_VERSION: ${REDIS_VERSION:-7.4}
-      # For the `certs` service, started from inside this container and run from the same image.
+      # For the `certs` service, started from inside this container and run from the same image. The first is not named
+      # PHP_VERSION, which PHP's image sets itself, to the full version.
+      TEST_PHP_VERSION: ${TEST_PHP_VERSION:-8.5}
       PHPREDIS_VERSION: ${PHPREDIS_VERSION:-6.3.0}
       # Composer's own variable: with 1, the Horizon tests install their application with the lowest versions it allows.
       COMPOSER_PREFER_LOWEST: ${COMPOSER_PREFER_LOWEST:-0}
