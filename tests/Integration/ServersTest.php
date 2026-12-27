@@ -65,6 +65,22 @@ final class ServersTest extends IntegrationTestCase
     }
 
     /**
+     * A test that fails prints them: see onNotSuccessfulTest().
+     */
+    public function test_what_the_sentinels_log_can_be_read_from_a_given_time_on(): void
+    {
+        $started = time();
+        $this->assertTrue(Servers::sentinel(Servers::SENTINELS[0])->flushconfig());
+
+        Servers::waitUntil(
+            static fn (): bool => preg_match('/^sentinel-1\b.*new configuration saved/m', Servers::sentinelLogs($started)) === 1,
+            5,
+            'the first sentinel to log that it saved its configuration',
+        );
+        $this->assertSame('', Servers::sentinelLogs($started + 60));
+    }
+
+    /**
      * The port the sentinel currently names as the master's.
      */
     private function namedMaster(RedisSentinel $sentinel): int

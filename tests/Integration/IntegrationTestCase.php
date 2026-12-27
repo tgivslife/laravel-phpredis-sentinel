@@ -16,6 +16,7 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Child;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\RecordingLogger;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 use Tgi\LaravelPhpRedisSentinel\Tests\TestCase;
+use Throwable;
 
 /**
  * A test against the servers of docker/compose.yaml, run in the Linux test container (`composer test:integration`).
@@ -46,6 +47,11 @@ abstract class IntegrationTestCase extends TestCase
     /** @var list<Child> */
     private array $children = [];
 
+    /**
+     * The Unix time the test began at; null outside the test container.
+     */
+    private ?int $startedAt = null;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -56,6 +62,7 @@ abstract class IntegrationTestCase extends TestCase
             $this->fail('The integration tests run in the test container: composer test:integration.');
         }
 
+        $this->startedAt = time();
         $this->ensureCanonicalServers();
 
         // The resolver caches each service's master for the process, and what its last check of it found. After a test
@@ -73,6 +80,25 @@ abstract class IntegrationTestCase extends TestCase
         }
 
         parent::tearDown();
+    }
+
+    /**
+     * Print what the sentinels logged during a test that failed, since the next test may reset them. A test that has
+     * reset them itself, as some for TLS do, has lost it by then.
+     */
+    protected function onNotSuccessfulTest(Throwable $t): never
+    {
+        if ($this->startedAt !== null) {
+            try {
+                $logs = Servers::sentinelLogs($this->startedAt);
+            } catch (RuntimeException $exception) {
+                $logs = $exception->getMessage();
+            }
+
+            fwrite(STDERR, sprintf("\nWhat the sentinels logged during %s::%s():\n%s\n", static::class, $this->name(), $logs));
+        }
+
+        parent::onNotSuccessfulTest($t);
     }
 
     /**

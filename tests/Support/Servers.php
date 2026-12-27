@@ -452,6 +452,23 @@ final class Servers
     }
 
     /**
+     * What the sentinels have logged since the given Unix time, those of the `tls` profile included if they run.
+     *
+     * A reset recreates the sentinels, and what they logged before it is gone.
+     *
+     * @throws RuntimeException When Docker fails.
+     */
+    public static function sentinelLogs(int $since): string
+    {
+        return self::compose(
+            "Reading the sentinels' logs",
+            30,
+            '--profile', 'tls', 'logs', '--no-color', '--since', (string) $since,
+            ...array_values(array_filter(self::PORT_SERVICES, static fn (string $service): bool => str_starts_with($service, 'sentinel-'))),
+        );
+    }
+
+    /**
      * Run a docker compose command on the servers on the given ports, named as services.
      *
      * At least one, by the callers' signatures: with none, Compose would act on every service, `network` included,
@@ -472,11 +489,11 @@ final class Servers
     }
 
     /**
-     * Run docker compose on the servers' file.
+     * Run docker compose on the servers' file, and return what it wrote to its output.
      *
      * @throws RuntimeException When it fails or takes longer than the given seconds.
      */
-    private static function compose(string $what, int $seconds, string ...$arguments): void
+    private static function compose(string $what, int $seconds, string ...$arguments): string
     {
         $process = new Process(['docker', 'compose', '--file', dirname(__DIR__, 2).'/docker/compose.yaml', ...$arguments]);
         $process->setTimeout($seconds)->run();
@@ -484,5 +501,7 @@ final class Servers
         if (! $process->isSuccessful()) {
             throw new RuntimeException("{$what} failed: ".trim($process->getErrorOutput() ?: $process->getOutput()));
         }
+
+        return $process->getOutput();
     }
 }
