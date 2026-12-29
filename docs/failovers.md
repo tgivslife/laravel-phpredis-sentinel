@@ -154,7 +154,7 @@ These numbers are calculated from a test with 600 ports. If you come near them, 
 
 ## Time limits
 
-`retry_deadline` bounds connecting, TLS and waiting for replies, from the first attempt on. Once it has passed, nothing new is started, but a wait that has begun can end a little later.
+`retry_deadline` bounds connecting, TLS and waiting for replies, from the first attempt on. Once it has passed, nothing new is started, but a wait that has begun can end later: in tests, by up to `timeout` for a single command, which is 2 seconds by default.
 
 **A blocking pop can take longer,** as the time it waits comes on top, again for each attempt. In tests on a master that hangs, a pop of 3 seconds failed after 8 to 11 seconds with the default settings, and after 24 seconds with [patient ones](../README.md#riding-out-a-crash). A pop without a timeout waits `read_timeout` at a time, and failed after 7 and 21 seconds.
 
