@@ -33,9 +33,17 @@ use Throwable;
 abstract class IntegrationTestCase extends TestCase
 {
     /**
-     * Seconds to wait for a held client to reach the new master: the demotion, then the retry.
+     * Seconds to wait for a held client to reach the new master: the demotion, or an election that may fail once, then
+     * the retry.
      */
-    protected const float RECOVERY_SECONDS = 30;
+    protected const float RECOVERY_SECONDS = 40;
+
+    /**
+     * Settings under which an operation goes on until the sentinels have elected a new master, about 6 seconds after a
+     * crash. Now and then each of them votes for itself: they vote again 20 seconds after the first time, twice the
+     * `failover-timeout` in docker/compose.yaml, and the new master is there after about 27.
+     */
+    protected const array OUTLASTS_AN_ELECTION = ['retry_attempts' => 150, 'retry_delay' => 250, 'retry_deadline' => 35_000];
 
     protected const string SENTINEL_HOSTS = '127.0.0.1:26390,127.0.0.1:26391,127.0.0.1:26392';
 

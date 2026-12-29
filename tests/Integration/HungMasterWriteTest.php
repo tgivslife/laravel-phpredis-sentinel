@@ -21,9 +21,7 @@ final class HungMasterWriteTest extends IntegrationTestCase
 
     public function test_a_large_write_to_a_master_that_hangs_lands_on_the_next_one(): void
     {
-        $connection = $this->sentinelConnection([
-            'read_timeout' => 0.5, 'retry_attempts' => 100, 'retry_delay' => 250, 'retry_deadline' => 30000,
-        ]);
+        $connection = $this->sentinelConnection(['read_timeout' => 0.5] + self::OUTLASTS_AN_ELECTION);
         $this->assertTrue($connection->ping());
 
         Servers::pause(Servers::MASTER);

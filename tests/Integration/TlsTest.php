@@ -49,9 +49,7 @@ final class TlsTest extends IntegrationTestCase
      *
      * @var array<string, float|int>
      */
-    private const array OUTLASTS_A_FAILOVER = [
-        'timeout' => 1.0, 'read_timeout' => 0.5, 'retry_attempts' => 100, 'retry_delay' => 250, 'retry_deadline' => 30_000,
-    ];
+    private const array OUTLASTS_A_FAILOVER = ['timeout' => 1.0, 'read_timeout' => 0.5] + self::OUTLASTS_AN_ELECTION;
 
     /**
      * The test CA, which signed the servers' certificate.
@@ -189,9 +187,7 @@ final class TlsTest extends IntegrationTestCase
         Servers::pause(self::TLS_MASTER);
 
         try {
-            $connection = $this->tlsConnection([
-                'timeout' => 1.0, 'retry_attempts' => 100, 'retry_delay' => 250, 'retry_deadline' => 15_000,
-            ]);
+            $connection = $this->tlsConnection(['timeout' => 1.0] + self::OUTLASTS_AN_ELECTION);
 
             $this->assertSame(self::TLS_REPLICA, $connection->client()->getPort());
             $this->assertTrue($connection->set('after', 'the failover'));

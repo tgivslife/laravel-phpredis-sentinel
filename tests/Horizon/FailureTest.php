@@ -20,9 +20,11 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
 final class FailureTest extends HorizonTestCase
 {
     /**
-     * A recovery that outlasts a crash, which the sentinels notice after five seconds (docker/compose.yaml).
+     * A recovery that outlasts a crash, as OUTLASTS_AN_ELECTION does, and the time a job needs to wait for it.
      */
-    private const array PATIENT = ['REDIS_RETRY_ATTEMPTS' => '100', 'REDIS_RETRY_DELAY' => '250', 'REDIS_RETRY_DEADLINE' => '15000'];
+    private const array PATIENT = [
+        'REDIS_RETRY_ATTEMPTS' => '150', 'REDIS_RETRY_DELAY' => '250', 'REDIS_RETRY_DEADLINE' => '35000', 'JOB_TIMEOUT' => '50',
+    ];
 
     /**
      * The default `retry_deadline`.
@@ -185,6 +187,9 @@ final class FailureTest extends HorizonTestCase
 
     /**
      * A worker finishes its job before it ends, and here the job and what becomes of it have to wait for a master.
+     *
+     * Horizon takes its master process for gone once its record is 14 seconds old. An outage longer than that leaves
+     * the old record behind, so only newer ones count here.
      */
     #[DataProvider('waysToEnd')]
     public function test_told_to_end_while_there_is_no_master_horizon_finishes_its_jobs_and_ends(string $way): void
@@ -195,7 +200,7 @@ final class FailureTest extends HorizonTestCase
         $this->waitForTheReplicas();
 
         Servers::kill(Servers::MASTER);
-        $way === 'signal' ? $this->horizon->terminate() : $this->horizon->artisan('horizon:terminate');
+        $way === 'signal' ? $this->horizon->terminate() : $this->terminateByCommand();
         $this->horizon->letTheJobsGoOn();
         $this->assertSame(0, $this->horizon->waitForTheEnd(self::RECOVERY_SECONDS));
 
@@ -203,7 +208,7 @@ final class FailureTest extends HorizonTestCase
         $this->assertSame(['completed', 'completed'], $this->statuses($ids));
         $this->assertEqualsCanonicalizing(['one', 'two'], $this->horizon->ran());
         $this->assertNothingReserved();
-        $this->assertSame([0, 0], [$this->master->zCard('horizon:masters'), $this->master->zCard('horizon:supervisors')]);
+        $this->assertSame([0, 0], [$this->master->zCount('horizon:masters', (string) (time() - 14), '+inf'), $this->master->zCard('horizon:supervisors')]);
         $this->assertSame([], $this->horizon->logged('ERROR'));
     }
 
@@ -240,6 +245,19 @@ final class FailureTest extends HorizonTestCase
     {
         $this->horizon = HorizonApplication::with($environment);
         $this->horizon->start();
+    }
+
+    /**
+     * Run `horizon:terminate`, again if it finds no process to end: after an outage longer than 14 seconds it finds
+     * none until Horizon has written its record on the new master.
+     */
+    private function terminateByCommand(): void
+    {
+        Servers::waitUntil(
+            fn (): bool => str_contains($this->horizon->artisan('horizon:terminate'), 'Sending TERM signal'),
+            self::RECOVERY_SECONDS,
+            'horizon:terminate to find Horizon',
+        );
     }
 
     /**

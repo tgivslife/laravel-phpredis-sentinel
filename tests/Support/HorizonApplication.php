@@ -289,10 +289,11 @@ final class HorizonApplication
      * Run a command in the application's directory to its end, and return what it wrote.
      *
      * @param  list<string>  $command
+     * @param  float  $seconds  How long it may take; one that needs Redis may have to wait for an election first.
      *
      * @throws RuntimeException When it fails, with its output.
      */
-    private function process(array $command, float $seconds = 30): string
+    private function process(array $command, float $seconds = 45): string
     {
         $process = new Process($command, self::PATH, $this->environment, timeout: $seconds);
 

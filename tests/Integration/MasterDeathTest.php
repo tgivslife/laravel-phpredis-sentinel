@@ -12,17 +12,15 @@ use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
  * (down-after-milliseconds 5000 in docker/compose.yaml) and then elect a replica. Until then they keep naming the dead
  * master, whose port refuses connections, and every attempt fails fast.
  *
- * The deadline here covers that detection; one shorter than the failover is a separate case.
+ * The deadline here covers that, even if the first election fails; one shorter than the failover is a separate case.
  */
 final class MasterDeathTest extends IntegrationTestCase
 {
-    private const int DEADLINE_MS = 15_000;
-
-    private const array SETTINGS = ['retry_attempts' => 100, 'retry_delay' => 250, 'retry_deadline' => self::DEADLINE_MS];
+    private const float DEADLINE_SECONDS = self::OUTLASTS_AN_ELECTION['retry_deadline'] / 1000;
 
     public function test_a_held_connection_recovers_on_the_new_master_within_the_deadline(): void
     {
-        $connection = $this->sentinelConnection(self::SETTINGS);
+        $connection = $this->sentinelConnection(self::OUTLASTS_AN_ELECTION);
         $this->assertTrue($connection->ping(), 'held: open on the master');
 
         Servers::kill(Servers::MASTER);
@@ -33,7 +31,7 @@ final class MasterDeathTest extends IntegrationTestCase
         $master = $this->electedMaster();
         $this->assertSame($master, $connection->client()->getPort());
         $this->assertSame('held', Servers::node($master)->get('after'));
-        $this->assertLessThan(self::DEADLINE_MS / 1000, $seconds);
+        $this->assertLessThan(self::DEADLINE_SECONDS, $seconds);
         $this->assertNotSame([], $this->logger->warnings(), 'recovered by retrying, not by chance');
     }
 
@@ -43,13 +41,13 @@ final class MasterDeathTest extends IntegrationTestCase
 
         // Opened after the kill with nothing cached, as a new php-fpm request would be: it recovers while connecting.
         $started = hrtime(true);
-        $connection = $this->sentinelConnection(self::SETTINGS);
+        $connection = $this->sentinelConnection(self::OUTLASTS_AN_ELECTION);
         $seconds = (hrtime(true) - $started) / 1e9;
 
         $master = $this->electedMaster();
         $this->assertSame($master, $connection->client()->getPort());
         $this->assertTrue($connection->set('after', 'cold'));
-        $this->assertLessThan(self::DEADLINE_MS / 1000, $seconds);
+        $this->assertLessThan(self::DEADLINE_SECONDS, $seconds);
         $this->assertNotSame([], $this->logger->warnings(), 'recovered by retrying, not by chance');
     }
 
@@ -60,7 +58,7 @@ final class MasterDeathTest extends IntegrationTestCase
     public function test_a_held_subscriber_with_enough_retries_goes_on_on_the_new_master(): void
     {
         $child = $this->fork(function (Closure $progress): array {
-            $connection = $this->sentinelConnection(self::SETTINGS);
+            $connection = $this->sentinelConnection(self::OUTLASTS_AN_ELECTION);
             $received = [];
 
             $connection->subscribe('news', static function (string $message) use ($connection, $progress, &$received): void {
