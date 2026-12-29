@@ -169,6 +169,8 @@ TLS is configured separately for the data nodes and for the sentinels:
 
 The contexts take PHP's [SSL context options](https://www.php.net/manual/en/context.ssl.php). Without one, the certificate is checked against the system's certificate authorities.
 
+If your data nodes or sentinels have IPv6 addresses, set `peer_name` in their context to a name that all their certificates share, such as `'peer_name' => 'redis.example.com'`. PHP can't match a certificate with an IPv6 address, so without it the connection fails.
+
 ## Queues and Horizon
 
 Give the queue a connection of its own, so that you can tune its retries separately:
@@ -199,7 +201,7 @@ Give the queue a connection of its own, so that you can tune its retries separat
 
 Horizon copies the connection named in `use`, with its Sentinel settings, into one of its own called `horizon`. Don't define a connection with that name yourself.
 
-**Make your jobs safe to run twice.** Redis replicates asynchronously, so a failover can lose a job that was dispatched in its last second or two, and can run a job again that finished then. No client can prevent that.
+**Make your jobs safe to run twice.** Redis replicates asynchronously, so a failover can lose a job that was dispatched in its last second or two, and can run a job again that finished then. In a [network split](docs/failovers.md#a-network-split), that can be many seconds more. No client can prevent that.
 
 ### Riding out a crash
 
@@ -215,9 +217,16 @@ A worker can wait for that. Make `retry_deadline` a few seconds longer than `dow
 ```
 
 - They apply to every process that uses the connection, so a web request that dispatches a job waits too. If your workers run in a container of their own, set the values through environment variables.
+- If your cache is in Redis too, give its connection the three `retry_` settings as well, in your workers. Between jobs, a worker reads Laravel's restart signal from the cache, and stops with an error if that fails. Leave `command_retries` out there, as it can raise the cache's counters twice.
+- Run `queue:work` under a process manager in any case, so that a worker that stops is started again. Horizon does that itself.
 - Keep a job's `timeout` well below `retry_after`, with room for `retry_deadline` in between.
 - Don't use them for reads that take longer than `read_timeout`: they are sent again and again, which can overload Redis. See [Time limits](docs/failovers.md#time-limits).
 - After a long outage, Horizon can take up to a minute to start processing again: that is how long it waits with a worker that failed to start twice in a row.
+- `horizon:terminate` finds Horizon only by a record that is less than about 14 seconds old. During an outage longer than that, or just after one, it can say `No processes to terminate`, exit without an error, and leave Horizon running. In a deploy script, run it again if you see that message, or let your process manager restart Horizon.
+
+**Now and then an election fails,** because the sentinels vote for different candidates. The next one starts only after twice their `failover-timeout`, which is 6 minutes with Redis's default of 3 minutes. With `failover-timeout 10000`, that happened in 1 of 100 crashes in our tests, and the new master was named after 26 seconds instead of 6.
+
+The settings above give up before that. To ride it out as well, lower `failover-timeout` on the sentinels. Then make `retry_deadline` a few seconds longer than `down-after-milliseconds` plus twice that value, and raise `retry_attempts` and `command_retries` to match. For `5000` and `10000`, `'retry_deadline' => 30000` with `120` for each of the other two is enough.
 
 ## What happens in a failover
 

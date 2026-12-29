@@ -5,6 +5,7 @@ This page describes what your application sees while the master changes, and wha
 - [A planned failover](#a-planned-failover)
 - [A crash](#a-crash)
 - [A master that hangs](#a-master-that-hangs)
+- [A network split](#a-network-split)
 - [Workers that miss a signal](#workers-that-miss-a-signal)
 - [Blocking pops, streams and subscriptions](#blocking-pops-streams-and-subscriptions)
 - [Scans](#scans)
@@ -38,6 +39,8 @@ Until it moves, a connection also **reads** from the old master. It can see a va
 
 The sentinels wait `down-after-milliseconds` before they call a master down, and then elect a new one. With 5 seconds, that took about 6 seconds in all. Redis's default is 30 seconds.
 
+Now and then an election fails, and the next one starts only after twice the sentinels' `failover-timeout`. With `failover-timeout 10000`, that happened in 1 of 100 crashes, and the new master was named after 26 seconds. With Redis's default of 3 minutes, it takes more than 6 minutes. [Riding out a crash](../README.md#riding-out-a-crash) has settings for that.
+
 With the default retry settings, an operation gives up after about 2 seconds. So operations fail until the election is over, and work again after it. [Patient settings](../README.md#riding-out-a-crash) let a worker wait. Measured with Horizon and a steady stream of jobs:
 
 | What failed | Settings | Dispatches that failed | Longest pause between jobs |
@@ -68,6 +71,20 @@ That is why such a write is raised by default. With `command_retries` it is sent
 Horizon does better because it first writes a record of the job, which is safe to repeat, and a hang usually catches that. Hence the advice to set `command_retries` for Horizon's connection, and not for counters.
 
 A hang shorter than `read_timeout` only makes the command slower.
+
+## A network split
+
+If the network cuts the master off from its replicas and the sentinels, it still accepts writes from every application that reaches it. The sentinels name another master, as after a crash, and all that the old one has accepted since the split is lost, without an error or a warning.
+
+An application that still reaches the sentinels moves within about a second of their naming the new master. One that is cut off together with the old master stays there until the split is over, and with the default settings up to 10 seconds longer. In tests with one connection that queued a job every 5 ms, on Redis 7.4 and 8, every job was lost for:
+
+| Settings of the data nodes | Sentinels within reach | Cut off with the old master for 25 s |
+| --- | --- | --- |
+| Redis's defaults | 6 s | 32 s |
+| `min-replicas-to-write 1` | 6 to 8 s | 10 s |
+| `min-replicas-to-write 1` and `min-replicas-max-lag 2` | 1.4 to 3 s | 2.4 s |
+
+With `min-replicas-to-write 1`, the old master refuses writes with the `NOREPLICAS` error once it has heard from no replica for `min-replicas-max-lag`, 10 seconds by default. Don't set that below 2, as replicas report only once a second.
 
 ## Workers that miss a signal
 
@@ -136,6 +153,13 @@ It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup
 **A slow command fails on a healthy master too,** once it has taken as long as `read_timeout` or `retry_deadline`, whichever is shorter. Redis finishes it all the same.
 
 **A slow read is sent again too,** because a slow master looks like one that hangs. Redis runs it each time, and answers nobody else meanwhile. In tests with `read_timeout` 2, a read of 3 seconds ran twice with the default settings and five times with [patient ones](../README.md#riding-out-a-crash), and failed all the same. With patient ones, a read of 4.5 seconds kept a healthy master so busy that the sentinels replaced it each time, with `down-after-milliseconds 5000`. So run `KEYS` on many keys, or `HGETALL` on a large hash, on a connection whose `read_timeout` and `retry_deadline` are both longer than that takes.
+
+**A script that runs too long costs you the master,** and what it wrote. While it runs, Redis doesn't give the sentinels a proper answer. After `down-after-milliseconds` they take the master for down and name another one. In tests with scripts of 7 seconds and `down-after-milliseconds 5000`, that happened every time:
+
+- **With the default `read_timeout`,** `eval()` failed after 2 seconds, but the script ran on.
+- **With a `read_timeout` and `retry_deadline` longer than the script,** the sentinels stopped a script that had only read, and `eval()` answered `false`. One that had written ran to its end and gave its normal answer, but the new master didn't have what it wrote.
+
+So keep scripts well below `down-after-milliseconds`.
 
 ## Persistent connections
 
