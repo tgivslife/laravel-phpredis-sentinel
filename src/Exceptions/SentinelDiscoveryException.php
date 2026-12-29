@@ -17,6 +17,14 @@ use RedisException;
 class SentinelDiscoveryException extends RedisException
 {
     /**
+     * Public, as Laravel's Concurrency::run() makes the exception of a child process anew, from those of its
+     * constructor's parameters that it can read as properties.
+     *
+     * @var string
+     */
+    public $message = '';
+
+    /**
      * @param  string  $message  Names the sentinels tried, or the node, and why no usable master came of it.
      * @param  bool  $anySentinelAnswered  Whether a sentinel responded, making it retryable (not an outage).
      */

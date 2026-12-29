@@ -63,6 +63,7 @@ final class RetryOutcomeTest extends IntegrationTestCase
             $this->fail('Expected the operation to be raised.');
         } catch (SentinelFailoverException $exception) {
             $this->assertStringContainsString("{$name} may have run, so it was not sent again: ", $exception->getMessage());
+            $this->assertTrue($exception->mayHaveRun);
         }
 
         $this->waitForTheMasterToAnswer();

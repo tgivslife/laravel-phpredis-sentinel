@@ -18,4 +18,10 @@ final class SentinelFailoverExceptionTest extends TestCase
         $this->assertInstanceOf(RedisException::class, $exception);
         $this->assertSame($original, $exception->getPrevious());
     }
+
+    public function test_it_records_whether_the_operation_may_have_run(): void
+    {
+        $this->assertFalse((new SentinelFailoverException('gave up after 3 retries: Connection refused'))->mayHaveRun);
+        $this->assertTrue((new SentinelFailoverException('incr may have run', mayHaveRun: true))->mayHaveRun);
+    }
 }

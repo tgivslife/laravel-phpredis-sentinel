@@ -44,8 +44,9 @@ final class DeadlineTest extends IntegrationTestCase
         Servers::kill(Servers::MASTER);
         [$seconds, $failure] = $this->timed(fn () => $connection->set('during', '1'));
 
-        $this->assertNotNull($failure, 'it gave up');
+        $this->assertInstanceOf(SentinelFailoverException::class, $failure, 'it gave up');
         $this->assertStringContainsString('gave up after', $failure->getMessage());
+        $this->assertFalse($failure->mayHaveRun, 'the master was gone before it could be sent');
         $this->assertNotNull($failure->getPrevious(), 'the last failure is attached');
         $this->assertEndedByTheDeadline($seconds);
 
@@ -92,6 +93,7 @@ final class DeadlineTest extends IntegrationTestCase
         [$seconds, $failure] = $this->timed(fn () => $connection->set('during', '1'));
 
         $this->assertInstanceOf(SentinelFailoverException::class, $failure);
+        $this->assertTrue($failure->mayHaveRun, 'it was sent, and the hung master may still get to it');
         $this->assertEndedByTheDeadline($seconds);
 
         // Its socket to the hung master is still open: going back to it would wait out another read timeout.

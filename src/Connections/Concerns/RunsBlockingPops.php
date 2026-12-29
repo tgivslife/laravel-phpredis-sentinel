@@ -80,11 +80,14 @@ trait RunsBlockingPops
      * Run a blocking pop that has no timeout as finite waits, one slice each, until a slice is not empty.
      *
      * Each slice is a pop of its own, under a deadline of its own. An empty reply with an error behind it ends the pop.
+     * If a slice may have run, it may have taken an element, so the ones after it take that along for the final error.
      *
      * @param  array<array-key, mixed>  $parameters
      */
     protected function popInSlices(string $method, array $parameters, int|string $position): mixed
     {
+        $unclearAttempts = 0;
+
         while (true) {
             $parameters[$position] = $slice = $this->finiteReadTimeout();
 
@@ -93,6 +96,7 @@ trait RunsBlockingPops
                 strtolower($method),
                 wait: $slice,
                 repeatable: true,
+                unclearAttempts: $unclearAttempts,
             );
 
             if (! static::isEmptyReply($result) || $this->client->getLastError() !== null) {

@@ -82,7 +82,7 @@ final class CommandRetriesTest extends TestCase
             "Redis sentinel connection [unknown] gave up after 0 retries and 0ms: {$name} may have run, so it was not sent again: ".self::NO_REPLY,
             $failure->getMessage(),
         );
-        $this->assertSame($lost, $failure->getPrevious()?->getPrevious());
+        $this->assertSame($lost, $failure->getPrevious());
         $this->assertSame([0, []], [$this->rediscoveries, $this->logger->warnings()], 'no retry, so no warning');
 
         // The next operation does not go back to the client that failed.
@@ -270,6 +270,168 @@ final class CommandRetriesTest extends TestCase
             $failure->getMessage(),
         );
         $this->assertSame(2, $client->sent);
+    }
+
+    /**
+     * @return iterable<string, array{Closure(PhpRedisSentinelConnection): mixed, non-empty-list<LosingClient>, int, bool, string}>
+     */
+    public static function failuresAfterOneRetry(): iterable
+    {
+        // the operation, its clients, `command_retries`, whether it may have run, how the message ends
+        $write = static fn (PhpRedisSentinelConnection $c): mixed => $c->command('incr', ['runs']);
+        $unanswered = static fn (?string $failAt = null): LosingClient => new LosingClient(new RedisException(self::NO_REPLY), $failAt, sent: true);
+        $unsent = static fn (?string $failAt = null): LosingClient => new LosingClient(new RedisException(self::LOST), $failAt);
+        $refused = static fn (): LosingClient => new LosingClient(new RedisException(self::DEMOTED), errorReply: true);
+
+        yield 'its reply is lost' => [$write, [$unanswered()], 0, true, 'after 0 retries and 0ms: incr may have run, so it was not sent again: '.self::NO_REPLY];
+        yield 'it is never sent' => [$write, [$unsent(), $unsent()], 0, false, 'after 1 retry and 0ms: '.self::LOST];
+        yield 'it is refused' => [$write, [$refused(), $refused()], 0, false, 'after 1 retry and 0ms: '.self::DEMOTED];
+        yield 'its reply is lost, and the retry is never sent' => [$write, [$unanswered(), $unsent()], 1, true, 'after 1 retry and 0ms, incr may have run: '.self::LOST];
+        yield 'its reply is lost twice, and no retry is left' => [$write, [$unanswered(), $unanswered()], 5, true, 'after 1 retry and 0ms, incr may have run: '.self::NO_REPLY];
+        yield 'what does no harm twice' => [
+            static fn (PhpRedisSentinelConnection $c): mixed => $c->set('k', 'v'),
+            [$unanswered(), $unsent()],
+            0,
+            true,
+            'after 1 retry and 0ms, set may have run: '.self::LOST,
+        ];
+        yield 'a subscription, which has nothing to do twice' => [
+            static function (PhpRedisSentinelConnection $c): mixed {
+                $c->subscribe('news', static function (): void {});
+
+                return null;
+            },
+            [$unanswered('subscribe'), $unsent('subscribe')],
+            0,
+            false,
+            'after 1 retry and 0ms: '.self::LOST,
+        ];
+    }
+
+    /**
+     * An application that catches the exception can do it again when it surely did not run. An earlier attempt counts
+     * too, though the failure is the last one's.
+     *
+     * @param  Closure(PhpRedisSentinelConnection): mixed  $operation
+     * @param  non-empty-list<LosingClient>  $clients
+     */
+    #[DataProvider('failuresAfterOneRetry')]
+    public function test_the_exception_says_whether_the_operation_may_have_run(
+        Closure $operation,
+        array $clients,
+        int $commandRetries,
+        bool $mayHaveRun,
+        string $message,
+    ): void {
+        $failure = $this->failureOf($operation, $this->connection($clients, ['command_retries' => $commandRetries], attempts: 1));
+
+        $this->assertInstanceOf(SentinelFailoverException::class, $failure);
+        $this->assertSame($mayHaveRun, $failure->mayHaveRun);
+        $this->assertSame("Redis sentinel connection [unknown] gave up {$message}", $failure->getMessage());
+    }
+
+    /**
+     * @return iterable<string, array{bool, string}>
+     */
+    public static function earlierWaits(): iterable
+    {
+        // whether the reply to the first is lost, how the message ends
+        yield 'its reply is lost' => [true, 'after 1 retry and 0ms, brpoplpush may have run: '.self::LOST];
+        yield 'it is answered, with nothing' => [false, 'after 1 retry and 0ms: '.self::LOST];
+    }
+
+    /**
+     * A blocking pop without a timeout waits a while at a time. One wait may have taken an element, though its retry
+     * then found none, so that still counts when a later wait is never sent.
+     */
+    #[DataProvider('earlierWaits')]
+    public function test_a_pop_without_a_timeout_may_have_run_if_any_of_its_waits_may_have(bool $lost, string $message): void
+    {
+        // Answers one wait, with nothing, and fails before it sends another.
+        $client = new class(self::LOST)
+        {
+            private int $sent = 0;
+
+            public function __construct(private readonly string $failure) {}
+
+            public function brpoplpush(): false
+            {
+                return $this->sent++ === 0 ? false : throw new RedisException($this->failure);
+            }
+
+            /**
+             * @param  array<array-key, mixed>  $arguments
+             */
+            public function __call(string $method, array $arguments): mixed
+            {
+                return match (strtolower($method)) {
+                    'gettransferredbytes' => [min($this->sent, 1), 0],
+                    'getoption' => 2.0,
+                    'getmode' => Redis::ATOMIC,
+                    'getdbnum' => 0,
+                    default => null,
+                };
+            }
+        };
+        $connection = new PhpRedisSentinelConnection(
+            $lost ? new LosingClient(new RedisException(self::NO_REPLY), 'brpoplpush', sent: true) : $client,
+            static fn (): object => $client,
+            [],
+            new SentinelRetryPolicy($this->logger, 1, 0, 0, clock: new FakeClock),
+            $this->logger,
+        );
+
+        $failure = $this->failureOf(static fn (PhpRedisSentinelConnection $c): mixed => $c->command('brpoplpush', ['jobs', 'taken', 0]), $connection);
+
+        $this->assertInstanceOf(SentinelFailoverException::class, $failure);
+        $this->assertSame($lost, $failure->mayHaveRun);
+        $this->assertSame("Redis sentinel connection [unknown] gave up {$message}", $failure->getMessage());
+    }
+
+    /**
+     * A retry that has no time left to start is not an attempt, and what is known of the one before it still holds.
+     */
+    public function test_the_exception_says_so_too_when_the_deadline_passes_before_the_retry_starts(): void
+    {
+        $clock = new FakeClock;
+
+        // Asked for its read timeout as the retry starts, by when the deadline has passed.
+        $slow = new class($clock)
+        {
+            public function __construct(private readonly FakeClock $clock) {}
+
+            /**
+             * @param  array<array-key, mixed>  $arguments
+             */
+            public function __call(string $method, array $arguments): mixed
+            {
+                if (strtolower($method) === 'getoption') {
+                    $this->clock->advance(5000);
+                }
+
+                return match (strtolower($method)) {
+                    'getoption' => 2.0,
+                    'isconnected' => false,
+                    default => throw new RedisException("Expected no {$method}."),
+                };
+            }
+        };
+        $connection = new PhpRedisSentinelConnection(
+            new LosingClient(new RedisException(self::NO_REPLY), sent: true),
+            static fn (): object => $slow,
+            [],
+            new SentinelRetryPolicy($this->logger, 3, 0, 1000, clock: $clock),
+            $this->logger,
+        );
+
+        $failure = $this->failureOf(static fn (PhpRedisSentinelConnection $c): mixed => $c->command('blpop', ['jobs', 1]), $connection);
+
+        $this->assertInstanceOf(SentinelFailoverException::class, $failure);
+        $this->assertTrue($failure->mayHaveRun);
+        $this->assertSame(
+            'Redis sentinel connection [unknown] gave up, blpop may have run: the recovery deadline was spent rebuilding the client',
+            $failure->getMessage(),
+        );
     }
 
     /**

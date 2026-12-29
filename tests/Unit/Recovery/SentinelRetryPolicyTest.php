@@ -129,13 +129,14 @@ final class SentinelRetryPolicyTest extends TestCase
     public function test_an_operation_that_may_have_run_and_must_not_be_sent_again_ends_the_loop_at_once(): void
     {
         $attempts = 0;
+        $lost = new RedisException('Connection lost');
 
         try {
             $this->policy()->run(
-                function () use (&$attempts): never {
+                function () use (&$attempts, $lost): never {
                     $attempts++;
 
-                    throw new MayHaveRunException('incr', new RedisException('Connection lost'));
+                    throw new MayHaveRunException('incr', $lost);
                 },
                 fn (): never => $this->fail('Expected no rediscovery.'),
                 'test',
@@ -145,6 +146,8 @@ final class SentinelRetryPolicyTest extends TestCase
                 'Redis sentinel test gave up after 0 retries and 0ms: incr may have run, so it was not sent again: Connection lost',
                 $exception->getMessage(),
             );
+            $this->assertTrue($exception->mayHaveRun);
+            $this->assertSame($lost, $exception->getPrevious());
         }
 
         $this->assertSame([1, []], [$attempts, $this->logger->warnings()]);

@@ -7,3 +7,5 @@ parameters:
         - src
     tmpDir: build/phpstan
     checkMissingOverrideMethodAttribute: true
+    # PHP allows the attribute on a property only from 8.5 on.
+    checkMissingOverridePropertyAttribute: false

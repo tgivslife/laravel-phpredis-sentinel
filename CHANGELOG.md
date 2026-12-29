@@ -13,7 +13,7 @@ The first version, for PHP 8.3 to 8.6, Laravel 13.46 and later, and phpredis 6.3
 - A database chosen with `select()` is kept after a retry or a failover.
 - A subscription that gets no message for `sentinel_subscription_timeout`, 60 seconds by default, checks the master and subscribes again, so it notices one that is gone without closing the connection.
 - A sentinel that hangs holds up a new connection for a fifth of `sentinel_timeout`, and the process asks it last from then on.
-- A write that may have run is raised as an error rather than sent again, unless `command_retries` allows it.
+- A write that may have run is raised as an error rather than sent again, unless `command_retries` allows it. `$mayHaveRun` on `SentinelFailoverException` tells whether the command may have run.
 - TLS and credentials for the sentinels, separate from those for the data nodes.
 - Misspelled and misplaced settings are refused.
 - A `database` that is not a whole number, or that Redis doesn't have, is refused. Laravel would go on in another one, usually 0.

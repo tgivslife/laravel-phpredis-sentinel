@@ -139,6 +139,8 @@ class SentinelRetryPolicy
      * @param  string  $context  Names the caller in the log lines and the give-up message.
      * @param  int<0, max>  $expectedWaitMs  How long each attempt is expected to wait, in milliseconds.
      * @param  (callable(): string)|null  $outcome  Says, for the warning, whether the attempt that failed may have run.
+     * @param  (callable(): ?string)|null  $unclear  Says, for the final error, that an attempt may have run; null if
+     *                                               none did.
      * @return TResult The first successful result.
      *
      * @throws SentinelFailoverException When the attempt budget or the deadline is spent, or at a MayHaveRunException.
@@ -150,6 +152,7 @@ class SentinelRetryPolicy
         string $context,
         int $expectedWaitMs = 0,
         ?callable $outcome = null,
+        ?callable $unclear = null,
     ): mixed {
         $attempts = 0;
         $startedAt = $this->clock->now();
@@ -178,7 +181,7 @@ class SentinelRetryPolicy
             }
 
             if ($this->mustGiveUp($exception, $attempts, $deadline)) {
-                throw $this->exhausted($context, $attempts, $startedAt, $exception, $rediscoveryFailure);
+                throw $this->exhausted($context, $attempts, $startedAt, $exception, $rediscoveryFailure, $unclear);
             }
 
             $attempts++;
@@ -197,7 +200,7 @@ class SentinelRetryPolicy
             $rediscoveryFailure = $this->rediscover($onRetry, $deadline, $rediscoveryFailure);
 
             if ($deadline?->spent()) {
-                throw $this->exhausted($context, $attempts, $startedAt, $exception, $rediscoveryFailure);
+                throw $this->exhausted($context, $attempts, $startedAt, $exception, $rediscoveryFailure, $unclear);
             }
         }
     }
@@ -275,17 +278,33 @@ class SentinelRetryPolicy
         return $deadline?->spent() ? $lastFailure : $onRetry($deadline);
     }
 
-    protected function exhausted(string $context, int $attempts, int $startedAt, Throwable $exception, ?string $rediscoveryFailure): SentinelFailoverException
-    {
+    /**
+     * The error that ends the loop. Its previous is the failure itself, not the loop's own exception around it.
+     *
+     * @param  (callable(): ?string)|null  $unclear  As for run(). A MayHaveRunException says it itself.
+     */
+    protected function exhausted(
+        string $context,
+        int $attempts,
+        int $startedAt,
+        Throwable $exception,
+        ?string $rediscoveryFailure,
+        ?callable $unclear,
+    ): SentinelFailoverException {
+        $notSentAgain = $exception instanceof MayHaveRunException;
+        $mayHaveRun = $notSentAgain || $unclear === null ? null : $unclear();
+        $failure = $notSentAgain || $exception instanceof MasterMovedException ? $exception->getPrevious() : $exception;
+
         return new SentinelFailoverException(sprintf(
-            'Redis sentinel %s gave up after %d %s and %dms: %s%s',
+            'Redis sentinel %s gave up after %d %s and %dms%s: %s%s',
             $context,
             $attempts,
             $attempts === 1 ? 'retry' : 'retries',
             $this->elapsedMs($startedAt),
+            $mayHaveRun === null ? '' : ", {$mayHaveRun}",
             $exception->getMessage(),
             static::rediscoveryClause($rediscoveryFailure),
-        ), 0, $exception);
+        ), 0, $failure, mayHaveRun: $notSentAgain || $mayHaveRun !== null);
     }
 
     /**

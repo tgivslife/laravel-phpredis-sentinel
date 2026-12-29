@@ -7,7 +7,7 @@ namespace Tgi\LaravelPhpRedisSentinel\Connections;
 use Redis;
 
 /**
- * An operation the retry loop runs, and what is known of its last attempt.
+ * An operation the retry loop runs, and what is known of its attempts.
  *
  * @internal
  */
@@ -19,7 +19,7 @@ class Operation
     public bool $mayHaveRun = false;
 
     /**
-     * How many attempts may have run, of an operation that does harm twice.
+     * How many attempts may have run.
      */
     public int $unclearAttempts = 0;
 
@@ -50,5 +50,13 @@ class Operation
     public function outcome(): string
     {
         return $this->name.($this->mayHaveRun ? ' may have run' : ' did not run');
+    }
+
+    /**
+     * That an attempt may have run, as the final error says it; null if none did, and for a subscription.
+     */
+    public function unclear(): ?string
+    {
+        return $this->name !== null && $this->unclearAttempts > 0 ? "{$this->name} may have run" : null;
     }
 }

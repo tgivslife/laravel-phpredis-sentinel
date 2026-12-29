@@ -117,7 +117,7 @@ phpredis reports some failed sends as a PHP notice, or as a warning from PHP 8.6
 
 The package's own errors about Redis and the sentinels are `RedisException`s. Laravel's `command()` declares that type, and callers guard their Redis work with it.
 
-- **`SentinelFailoverException`**: the retry budget was spent, or a write may have run and is not sent again. The message says which, and `previous` holds the last failure. There is no previous when the budget was spent before any attempt failed, for example on rebuilding a client. If that rebuild found no sentinel answering, its error is the previous.
+- **`SentinelFailoverException`**: the retry budget was spent, or a write may have run and is not sent again. The message says which, `$mayHaveRun` tells whether any attempt may have run, and `previous` holds the last failure. There is no previous when the budget was spent before any attempt failed, for example on rebuilding a client. If that rebuild found no sentinel answering, its error is the previous.
 - **`SentinelDiscoveryException`**: no usable master was found. `$anySentinelAnswered` tells the two cases apart. If no sentinel answered, the whole fleet is unreachable and a retry changes nothing, so it fails at once. If one did, an election is under way, the node it names can't be reached or is still being promoted, or time ran out during setup, and it is retried.
 - **`SentinelConfigurationException`**: a setting cannot be used. It is an `InvalidArgumentException`, as Laravel's `RedisManager` throws for a connection that is not configured. It is never a `RedisException`: the retry loop goes by the message, and a message that quotes a host named `socket.internal` would read like a failover.
 
@@ -146,6 +146,7 @@ Redis runs a command once it has all of it. phpredis can word a command it never
 
 - **Of a pipeline,** the server runs every command it has got. Those before the one that was cut off have run, and so have those that came before a demotion in the middle of it. Only a pipeline that was refused whole did not run. phpredis chains the refusals as previous exceptions, and when they make up all the bytes it received, no command got another reply. A read in the pipeline does get one, and the pipeline then counts as run in part.
 - **Of a transaction,** the server runs nothing before the `EXEC` and everything after it. A refusal after the `EXEC` comes from a script among commands that ran. An `EXEC` that the callback sends itself is not seen.
+- **Of a command sent more than once,** any attempt may have run, even if the last one surely did not. So `$mayHaveRun` and the final error's message go by all of them. If a later attempt ends in an error that is not retried, that error is raised as it came, and only the log tells of the earlier attempt.
 
 ### NOREPLICAS
 

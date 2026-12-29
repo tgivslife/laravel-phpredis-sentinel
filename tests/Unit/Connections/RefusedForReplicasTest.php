@@ -152,7 +152,7 @@ final class RefusedForReplicasTest extends TestCase
 
         $this->assertInstanceOf(SentinelFailoverException::class, $thrown);
         $this->assertStringContainsString(self::REFUSAL, $thrown->getMessage());
-        $this->assertSame($failure, $thrown->getPrevious()?->getPrevious());
+        $this->assertSame($failure, $thrown->getPrevious());
 
         $this->assertTrue($connection->set('k', 'v'));
         $this->assertSame(['set'], $replacement->sent());
@@ -175,7 +175,7 @@ final class RefusedForReplicasTest extends TestCase
 
         $this->assertInstanceOf(SentinelFailoverException::class, $thrown);
         $this->assertStringContainsString('pipeline may have run, so it was not sent again: '.self::REFUSAL, $thrown->getMessage());
-        $this->assertSame($failure, $thrown->getPrevious()?->getPrevious());
+        $this->assertSame($failure, $thrown->getPrevious());
         $this->assertSame([], $this->logger->warnings(), 'not retried');
 
         $connection->get('k');

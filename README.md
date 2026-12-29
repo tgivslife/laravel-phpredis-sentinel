@@ -244,7 +244,7 @@ When a connection breaks, the reply to a command can be lost. Nobody can tell th
 - **Sent again:** reads, blocking pops, and writes that are safe to repeat, such as `del`, `mset` and a `set` without options. So is every command that surely did not run.
 - **Raised as an error:** any other write, such as `incr`, `Cache::put()` or a job being queued. So are scripts, raw commands, and a `pipeline()` or `transaction()` that may have run, even if it only reads.
 
-That error doesn't mean the write was not done. Code that catches it and tries again can do it twice.
+That error doesn't mean the write was not done, so code that catches it and tries again can do it twice. `$mayHaveRun` on the exception tells: if it is `false`, Redis surely didn't run the command that failed. Others before it, in the same dispatch for example, may have run all the same. And if a listener of Laravel's Redis events, or a callback given to `transaction()` or `pipeline()`, runs a command on a Sentinel connection itself, the exception can be about that command rather than yours.
 
 Set `command_retries` to send these writes again too, as with Laravel's own connections. It is worth it for the connection Horizon uses: without it, a Redis that hangs for longer than `read_timeout` makes dispatches fail. Use `1` with the default retry settings, and as many as `retry_attempts` with patient ones.
 
@@ -306,7 +306,7 @@ foreach ($sentinels->parseHosts($config['sentinel_hosts']) as [$host, $port]) {
 
 | Exception | When |
 | --- | --- |
-| `SentinelFailoverException` | The retries ran out, or a write may have run and is not sent again. `getPrevious()` has the last failure. |
+| `SentinelFailoverException` | The retries ran out, or a write may have run and is not sent again. `$mayHaveRun` tells whether the command [may have run](#writes-that-may-have-run), and `getPrevious()` has the last failure. |
 | `SentinelDiscoveryException` | No sentinel answered. The message names each one that was tried. |
 | `SentinelConfigurationException` | A setting can't be used. The message names it. |
 
@@ -349,7 +349,7 @@ Until version 1.0, a new minor version, such as 0.2, can change anything. The [c
 
 - the settings in this README, with their meaning and their defaults
 - the public methods of the classes marked `@api`: `PhpRedisSentinel`, `SentinelClientFactory` and the service provider
-- the three exceptions above, the classes they extend, and `$anySentinelAnswered` on `SentinelDiscoveryException`, which tells whether any sentinel answered
+- the three exceptions above, the classes they extend, `$mayHaveRun` on `SentinelFailoverException`, and `$anySentinelAnswered` on `SentinelDiscoveryException`, which tells whether any sentinel answered
 - the connection's `unsubscribe()` and `punsubscribe()`, and its parent class, Laravel's `PhpRedisConnection`
 
 Anything else can change in any version: the texts of errors and logs, protected members, and classes marked `@internal`. No class is final, so you can extend them all, but an update can then break your code.

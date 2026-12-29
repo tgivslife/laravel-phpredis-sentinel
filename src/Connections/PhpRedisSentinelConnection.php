@@ -398,6 +398,8 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      * @param  callable(?RecoveryDeadline): TResult  $callback  The client operation.
      * @param  string|null  $name  The operation's name: see {@see Operation}, also for `$wait` and `$repeatable`.
      * @param  SentinelRetryPolicy|null  $policy  Overrides the connection's budget, for blocking operations.
+     * @param  int  $unclearAttempts  How many attempts may have run of the operation this is a part of; those made here
+     *                                are added.
      * @return TResult
      *
      * @throws SentinelFailoverException When the retry budget is spent, or the operation may have run and must not be
@@ -410,6 +412,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         ?SentinelRetryPolicy $policy = null,
         ?float $wait = null,
         bool $repeatable = false,
+        int &$unclearAttempts = 0,
     ): mixed {
         // One that an earlier operation left may be old by now, or on another database.
         $this->newMaster = null;
@@ -420,6 +423,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         $startedOn = $this->client;
         $database = $this->database;
         $operation = new Operation($name, $wait, $repeatable, $database);
+        $operation->unclearAttempts = $unclearAttempts;
 
         try {
             return ($policy ?? $this->retryPolicy)->run(
@@ -429,6 +433,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
                 sprintf('connection [%s]', $this->getName() ?? 'unknown'),
                 max(0, (int) ceil(($wait ?? 0) * 1000)),
                 $name === null ? null : $operation->outcome(...),
+                $operation->unclear(...),
             );
         } catch (UnretriedException $unretried) {
             throw $unretried->failure;
@@ -439,6 +444,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
 
             throw $exception;
         } finally {
+            $unclearAttempts = $operation->unclearAttempts;
             $this->noteDatabase();
         }
     }
@@ -477,7 +483,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         // Until the client is ready, nothing is sent.
         $operation->mayHaveRun = false;
 
-        $readTimeout = $this->startAttempt($deadline, $operation->wait);
+        $readTimeout = $this->startAttempt($operation, $deadline);
         $client = $this->client;
         $openedByHand = $this->openedByHand();
         $bytesBefore = static::transferredBytes($client);
@@ -495,6 +501,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         } catch (Throwable $failure) {
             $operation->failedOn = $client;
             $operation->mayHaveRun = $this->mayHaveRun($client, $failure, $operation->name, $bytesBefore);
+            $operation->unclearAttempts += (int) $operation->mayHaveRun;
 
             $this->giveUpIfUnanswered($client, $failure);
 
@@ -528,7 +535,7 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
         }
 
         if ($retryable && $operation->mayHaveRun && ! $operation->repeatable
-            && $operation->unclearAttempts++ >= ConnectionSettings::commandRetries($this->config)) {
+            && $operation->unclearAttempts > ConnectionSettings::commandRetries($this->config)) {
             return new MayHaveRunException((string) $operation->name, $failure);
         }
 
@@ -641,18 +648,22 @@ class PhpRedisSentinelConnection extends PhpRedisConnection
      *
      * @throws SentinelFailoverException When the deadline is spent, or a blocking pop's wait no longer fits in it.
      */
-    protected function startAttempt(?RecoveryDeadline $deadline, ?float $wait): ?float
+    protected function startAttempt(Operation $operation, ?RecoveryDeadline $deadline): ?float
     {
         $unreachable = $this->refreshStaleClient($deadline);
 
+        $wait = $operation->wait;
         $readTimeout = $wait === null ? null : $this->blockingReadTimeout($deadline, $wait);
 
         if ($deadline?->spent() || ($readTimeout !== null && $readTimeout <= $wait)) {
+            $unclear = $operation->unclear();
+
             throw new SentinelFailoverException(sprintf(
-                'Redis sentinel connection [%s] gave up: the recovery deadline was spent rebuilding the client%s',
+                'Redis sentinel connection [%s] gave up%s: the recovery deadline was spent rebuilding the client%s',
                 $this->getName() ?? 'unknown',
+                $unclear === null ? '' : ", {$unclear}",
                 $unreachable === null ? '' : ': '.$unreachable->getMessage(),
-            ), 0, $unreachable);
+            ), 0, $unreachable, mayHaveRun: $unclear !== null);
         }
 
         return $readTimeout;
