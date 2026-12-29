@@ -764,6 +764,29 @@ final class PhpRedisSentinelConnectorTest extends TestCase
     }
 
     /**
+     * With a scheme set, Laravel looks for one in the host too, and would take the `fd00` for it.
+     */
+    public function test_an_ipv6_master_gets_brackets_when_a_scheme_is_set(): void
+    {
+        $connector = $this->connector(['s1:26379' => static fn (): array => ['fd00::1', '6380']]);
+        $config = $this->config('s1:26379');
+
+        $connection = $connector->connect(['scheme' => 'tls'] + $config, []);
+        $connector->connect($config, ['scheme' => 'tls']);
+        $connector->connect($config, []);
+
+        $this->assertSame(['[fd00::1]:6380', '[fd00::1]:6380', 'fd00::1:6380'], $this->clientHosts);
+        $this->assertSame(1, $this->discoveries, 'all three use the cached address, which has no brackets');
+
+        $this->clock->advance(1000);
+        $client = $connection->client();
+
+        $this->assertSame($client, $this->follow($connection)($client), 'the sentinels still name the node it is on');
+        $this->assertSame(2, $this->discoveries);
+        $this->assertCount(3, $this->clientHosts, 'so no other client is opened');
+    }
+
+    /**
      * Laravel's createClient() still connects the client and applies every local option, but gets no password,
      * database or name: the connector sends AUTH, SELECT and CLIENT SETNAME itself, after the options.
      */

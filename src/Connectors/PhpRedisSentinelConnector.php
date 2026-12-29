@@ -363,8 +363,11 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         bool $checkRole,
         ?int $selected = null,
     ): Redis {
+        // With a scheme set, Laravel looks for one in the host too, and would take the start of an IPv6 address for it.
+        $address = isset($settings->clientConfig['scheme']) && str_contains($host, ':') ? "[{$host}]" : $host;
+
         $client = ($this->clients)($this->clampClientTimeouts(
-            ['host' => $host, 'port' => $port] + array_diff_key($settings->clientConfig, static::SETUP_COMMAND_KEYS), $settings, $deadline,
+            ['host' => $address, 'port' => $port] + array_diff_key($settings->clientConfig, static::SETUP_COMMAND_KEYS), $settings, $deadline,
         ));
 
         try {

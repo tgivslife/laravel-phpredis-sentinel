@@ -8,7 +8,9 @@ use Closure;
 use ErrorException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Redis;
+use RedisSentinel;
 use Tgi\LaravelPhpRedisSentinel\Connections\PhpRedisSentinelConnection;
+use Tgi\LaravelPhpRedisSentinel\Connectors\PhpRedisSentinelConnector;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelDiscoveryException;
 use Tgi\LaravelPhpRedisSentinel\Exceptions\SentinelFailoverException;
 use Tgi\LaravelPhpRedisSentinel\Tests\Support\Servers;
@@ -75,6 +77,40 @@ final class TlsTest extends IntegrationTestCase
         $this->assertSame(['tls://127.0.0.1', self::TLS_MASTER], [$connection->client()->getHost(), $connection->client()->getPort()]);
         $this->assertTrue($connection->set('tls', 'verified'));
         $this->assertSame('verified', $connection->get('tls'));
+        $this->assertSame([], $this->logger->warnings());
+    }
+
+    /**
+     * The test servers have IPv4 addresses only, so a scripted sentinel names the master by its own in IPv6 notation,
+     * which works without IPv6 in the container. Written in full, as Laravel misreads only an address with something
+     * before its first colon. PHP doesn't check a certificate against an IPv6 address by itself, hence the peer name.
+     */
+    public function test_a_tls_master_with_an_ipv6_address_is_connected_to(): void
+    {
+        $sentinel = new class extends RedisSentinel
+        {
+            public function __construct() {}
+
+            /**
+             * @return array{string, string}
+             */
+            public function getMasterAddrByName(string $master): array
+            {
+                return ['0:0:0:0:0:ffff:127.0.0.1', '6490'];
+            }
+        };
+
+        $connection = (new PhpRedisSentinelConnector($this->logger, static fn (): RedisSentinel => $sentinel))->connect(
+            ['context' => ['ssl' => ['peer_name' => '127.0.0.1'] + $this->verifiedAgainst(self::CA)]] + $this->verifiedSettings(),
+            [],
+        );
+
+        $this->assertSame(
+            ['tls://[0:0:0:0:0:ffff:127.0.0.1]', self::TLS_MASTER],
+            [$connection->client()->getHost(), $connection->client()->getPort()],
+        );
+        $this->assertTrue($connection->set('tls', 'over IPv6'));
+        $this->assertSame('over IPv6', $connection->get('tls'));
         $this->assertSame([], $this->logger->warnings());
     }
 
