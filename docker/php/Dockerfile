@@ -15,8 +15,8 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends libonig-dev unzip \
     && rm -rf /var/lib/apt/lists/* \
     && docker-php-source extract \
-    && if [ "$PHPREDIS_VERSION" = stable ]; then PHPREDIS_VERSION=$(curl -fsSL https://pecl.php.net/rest/r/redis/stable.txt); fi \
-    && curl -fsSL "https://pecl.php.net/get/redis-$PHPREDIS_VERSION.tgz" --output /tmp/redis.tgz \
+    && if [ "$PHPREDIS_VERSION" = stable ]; then PHPREDIS_VERSION=$(curl --proto '=https' -fsSL https://pecl.php.net/rest/r/redis/stable.txt); fi \
+    && curl --proto '=https' -fsSL "https://pecl.php.net/get/redis-$PHPREDIS_VERSION.tgz" --output /tmp/redis.tgz \
     && mkdir /usr/src/php/ext/redis \
     && tar -xzf /tmp/redis.tgz --directory /usr/src/php/ext/redis --strip-components=1 \
     && rm /tmp/redis.tgz \
