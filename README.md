@@ -123,7 +123,7 @@ Laravel's own settings work as on any other connection, with these differences:
 | Setting | On a Sentinel connection |
 | --- | --- |
 | `host`, `port` | Ignored: the sentinels name the master. In `options` they are refused. |
-| `url` | Its host and port are ignored. Its username, password and database still apply. |
+| `url` | Its host and port are ignored. Its username, password, database and scheme still apply, and replace the connection's own. The scheme can turn [TLS](#tls) on or off. |
 | `timeout`, `read_timeout` | `2.0` seconds by default. They have to be positive: `0` and `-1` are refused. To wait longer than `retry_deadline`, raise that too. A blocking pop and a subscription wait longer on their own. |
 | `database` | Has to be a whole number, and a database that Redis has. Where Laravel would go on in another one, usually `0`, the connection doesn't open. A `null` in `options` doesn't replace the connection's own. |
 | `scheme` | Has to be one that PHP supports, such as `tls`. `rediss` is refused. An empty one counts as not set, so in `options` it doesn't turn off the connection's TLS. |
@@ -169,6 +169,8 @@ TLS is configured separately for the data nodes and for the sentinels:
 ```
 
 The contexts take PHP's [SSL context options](https://www.php.net/manual/en/context.ssl.php). Without one, the certificate is checked against the system's certificate authorities.
+
+If the connection has a `url`, the scheme in it decides for the data nodes. `rediss://` turns TLS on. `redis://` turns it off, even next to `'scheme' => 'tls'`, and the password then goes out unencrypted.
 
 If your data nodes or sentinels have IPv6 addresses, set `peer_name` in their context to a name that all their certificates share, such as `'peer_name' => 'redis.example.com'`. PHP can't match a certificate with an IPv6 address, so without it the connection fails.
 
