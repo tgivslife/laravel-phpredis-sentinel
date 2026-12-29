@@ -4,7 +4,7 @@ Redis Sentinel support for Laravel, using the PhpRedis extension.
 
 Laravel's `phpredis` client connects to one address. After a failover, that address belongs to the old master. This package asks your sentinels which node is the master, connects to it, and finds the new one when it changes, inside the command that failed. Your code goes on using `Redis`, the cache, sessions, queues and Horizon as before.
 
-> **Status:** pre-release. The package is not on Packagist yet, and its API can still change. See the [changelog](CHANGELOG.md).
+> **Status:** version 0.x. A new minor version, such as 0.2, can still change anything: see [what you can rely on](#what-you-can-rely-on) and the [changelog](CHANGELOG.md).
 
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -29,11 +29,8 @@ Use PHP 8.3, 8.4.27 or later, 8.5.12 or later, or 8.6 for queue workers. Other 8
 
 ## Installation
 
-Until the first release, install the package from its repository:
-
 ```bash
-composer config repositories.laravel-phpredis-sentinel vcs https://github.com/tgivslife/laravel-phpredis-sentinel
-composer require tgivslife/laravel-phpredis-sentinel:dev-main
+composer require tgivslife/laravel-phpredis-sentinel
 ```
 
 Laravel discovers the service provider. There is no configuration file to publish.

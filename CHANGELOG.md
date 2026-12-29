@@ -2,7 +2,7 @@
 
 All notable changes to this package are documented in this file.
 
-## Unreleased
+## 0.1.0 - 2026-12-29
 
 The first version, for PHP 8.3 to 8.6, Laravel 13 from 13.46 on, and phpredis 6 from 6.3 on.
 
@@ -21,3 +21,10 @@ The first version, for PHP 8.3 to 8.6, Laravel 13 from 13.46 on, and phpredis 6 
 - `PhpRedisSentinel::flushState()` makes the process forget where the master is, for tests that cause a failover.
 - `SentinelClientFactory` builds clients for the sentinels from a connection's settings.
 - Tested with Laravel Horizon 5.47 and later, with phpredis 6.3 and 6.4, and with Redis 7.2, 7.4, 8.2 and the newest 8.x.
+
+If you installed `dev-main` before this release, move to it with these commands. Without the first one, Composer goes on installing the package from its Git repository.
+
+```bash
+composer config --unset repositories.laravel-phpredis-sentinel
+composer require tgivslife/laravel-phpredis-sentinel
+```
