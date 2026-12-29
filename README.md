@@ -236,6 +236,8 @@ The package retries an operation that failed because the master went away or was
 - **In a planned failover,** connections move to the new master within about two seconds, usually without an error. Writes that the old master accepts in that time are lost.
 - **In a crash,** operations fail once their retries run out, until the sentinels have named a new master.
 
+This holds for commands sent through the connection. Those sent on `client()`, phpredis's own object, stay with the old master: see [Commands on `client()`](docs/failovers.md#commands-on-client).
+
 [Failovers: what to expect](docs/failovers.md) has the measurements, and the limits for scans, transactions, reads and persistent connections.
 
 ### Writes that may have run

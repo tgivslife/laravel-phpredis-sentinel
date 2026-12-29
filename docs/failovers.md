@@ -10,6 +10,7 @@ This page describes what your application sees while the master changes, and wha
 - [Blocking pops, streams and subscriptions](#blocking-pops-streams-and-subscriptions)
 - [Scans](#scans)
 - [Transactions, pipelines and WATCH](#transactions-pipelines-and-watch)
+- [Commands on `client()`](#commands-on-client)
 - [Scripts](#scripts)
 - [Sentinels that hang](#sentinels-that-hang)
 - [Many workers or requests on one host](#many-workers-or-requests-on-one-host)
@@ -114,6 +115,15 @@ A cursor only means something to the server that gave it. A scan page that is re
 - **A `WATCH`** is protected when you send it through the connection: nothing is retried until it has ended. One that you send on `client()` is only protected if the connection breaks, not if a reply times out.
 - **Let an error in a nested transaction through.** A transaction that fails inside a `pipeline()` discards the whole pipeline, as in Laravel. A callback that catches the error loses what it had queued before.
 - **`transaction()` can answer `false`** without an error if the master is demoted by hand, with `REPLICAOF`, between its commands and its `EXEC`. Plain Laravel does the same. In a failover run by the sentinels, the old master closes its connections instead, and the transaction is replayed.
+
+## Commands on `client()`
+
+`client()` returns phpredis's own object, and what you send on it bypasses the package. Send commands through the connection instead, which passes on any phpredis method, `rawCommand()` included.
+
+- **Commands on `client()` stay with the old master.** Only a command sent through the connection looks for a new one. In a planned failover, the old master answers a write with `true`, and it is lost. Once that master has been demoted, every call fails with "went away".
+- **Calling `client()` each time doesn't help** if nothing else goes through the connection, as it returns the same object. One that you keep, in a property for example, never moves.
+- **Nothing on it is retried.**
+- **An option that you set on it is gone** once the connection moves. Set it in `options` in the configuration.
 
 ## Scripts
 
