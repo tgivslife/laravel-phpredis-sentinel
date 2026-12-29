@@ -1558,6 +1558,26 @@ final class PhpRedisSentinelConnectionTest extends TestCase
         $this->assertSame([7.0, 2.0], $replacement->readTimeouts);
     }
 
+    /**
+     * On a master that hangs, each attempt waits its 3 s in vain, and then the headroom, 2 s or what the deadline has
+     * left: 5 s for all of them. A pop that waits longer than the deadline could not be retried otherwise.
+     */
+    public function test_a_pop_on_a_master_that_hangs_gets_its_wait_on_top_of_the_deadline_for_each_attempt(): void
+    {
+        $hangs = 'read error on connection to 10.0.0.9:6380';
+        $client = $this->blockingClient([['ms' => 5000, 'throw' => $hangs], ['ms' => 5000, 'throw' => $hangs], ['ms' => 4000, 'throw' => $hangs]]);
+        $refreshes = [];
+        $connection = $this->connection($client, null, $refreshes, deadlineMs: 5000);
+
+        try {
+            $connection->blpop(['q'], 3);
+            $this->fail('Expected the deadline to end the pop.');
+        } catch (SentinelFailoverException $exception) {
+            $this->assertStringContainsString('gave up after 2 retries and 14000ms', $exception->getMessage());
+            $this->assertSame([5.0, 5.0, 4.0], array_column($client->calls, 2), 'the read timeout of each attempt');
+        }
+    }
+
     public function test_a_negative_timeout_takes_the_ordinary_path_and_its_false_comes_back_untouched(): void
     {
         $client = $this->blockingClient([['error' => 'ERR timeout is negative', 'return' => false]]);

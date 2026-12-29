@@ -112,7 +112,7 @@ Set these on the connection itself, not in `options`.
 | `sentinel_scheme`, `sentinel_context` | none | TLS to the sentinels: see [TLS](#tls). |
 | `retry_attempts` | `3` | How many times a failed operation is retried. |
 | `retry_delay` | `500` | The wait before each retry, in milliseconds. |
-| `retry_deadline` | `5000` | The time limit for one operation, in milliseconds. It covers the first attempt too, so a command that takes longer fails, even on a healthy master. `0` removes the limit. |
+| `retry_deadline` | `5000` | The time limit for one operation, in milliseconds. It covers the first attempt too, so a command that takes longer fails, even on a healthy master. A blocking pop [can take longer](docs/failovers.md#time-limits). `0` removes the limit. |
 
 A misspelled `sentinel_` or `retry_` key is refused, rather than ignored.
 

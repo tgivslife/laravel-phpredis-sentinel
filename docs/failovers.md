@@ -156,6 +156,8 @@ These numbers are calculated from a test with 600 ports. If you come near them, 
 
 `retry_deadline` bounds connecting, TLS and waiting for replies, from the first attempt on. Once it has passed, nothing new is started, but a wait that has begun can end a little later.
 
+**A blocking pop can take longer,** as the time it waits comes on top, again for each attempt. In tests on a master that hangs, a pop of 3 seconds failed after 8 to 11 seconds with the default settings, and after 24 seconds with [patient ones](../README.md#riding-out-a-crash). A pop without a timeout waits `read_timeout` at a time, and failed after 7 and 21 seconds.
+
 It doesn't bound **DNS**. A name server that doesn't answer holds up each lookup for as long as the system's resolver waits, often 10 seconds. The names in `sentinel_hosts` are looked up every time a sentinel is asked, so use IP addresses there, or a local caching resolver.
 
 **With phpredis 6.3, a `pipeline()` of scripts or raw commands** can take longer too. On a master that hangs, it waits up to `read_timeout` for each of them.
