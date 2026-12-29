@@ -70,6 +70,10 @@ final class ProviderRegistrationTest extends TestCase
                 ['client' => null, 'default' => ['sentinel_service' => 'mymaster']],
                 'connection [default] has sentinel_service, but database.redis.client is null: set it to phpredis.',
             ],
+            'an empty client, as a blank env() gives' => [
+                ['client' => '', 'default' => $sentinel],
+                'connection [default] has sentinel_hosts, but database.redis.client is empty: set it to phpredis.',
+            ],
             // The name is known here, unlike on the phpredis path; the client is named where it is part of the fix.
             "predis, in a connection's options" => [
                 ['client' => 'predis', 'default' => ['host' => '127.0.0.1', 'options' => ['sentinel_timeout' => 0.5]]],

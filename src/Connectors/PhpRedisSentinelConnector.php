@@ -178,12 +178,17 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
         $subscriptionTimeout = ConnectionSettings::subscriptionTimeout($config);
         $cacheKey = MasterResolver::cacheKey($service, $hosts, $config);
 
-        $clientConfig = array_merge(static::withoutDiscoveryKeys($config), $options, $formattedOptions);
+        $clientConfig = array_merge(
+            static::withoutUnsetValues(static::withoutDiscoveryKeys($config)),
+            static::withoutUnsetValues($options),
+            static::withoutUnsetValues($formattedOptions),
+        );
         $timeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'timeout');
         $readTimeout = ConnectionSettings::dataNodeTimeout($clientConfig, 'read_timeout');
         // Read again when a client is opened; checked here, so that a bad value fails before anything is contacted.
         static::credentials($clientConfig);
         ConnectionSettings::database($clientConfig);
+        ConnectionSettings::scheme($clientConfig, 'scheme');
 
         // Whatever is configured: phpredis's own reconnects go to the same address, after a failover the old master's.
         $clientConfig = ['max_retries' => 0, 'timeout' => $timeout, 'read_timeout' => $readTimeout] + $clientConfig;
@@ -305,6 +310,28 @@ class PhpRedisSentinelConnector extends PhpRedisConnector
     protected static function withoutDiscoveryKeys(array $config): array
     {
         return array_diff_key($config, array_flip(static::SENTINEL_CONFIG_KEYS));
+    }
+
+    /**
+     * The settings without a `scheme` or a `database` that has no value, as an env() that is not set gives.
+     *
+     * Merged over the connection, one in the options would turn its TLS off, so that the password goes out unencrypted,
+     * or leave it on database 0. An empty scheme has no value either; an empty database is refused later.
+     *
+     * @param  array<array-key, mixed>  $settings
+     * @return array<array-key, mixed>
+     */
+    protected static function withoutUnsetValues(array $settings): array
+    {
+        if (in_array($settings['scheme'] ?? null, [null, '', false], true)) {
+            unset($settings['scheme']);
+        }
+
+        if (! isset($settings['database'])) {
+            unset($settings['database']);
+        }
+
+        return $settings;
     }
 
     /**

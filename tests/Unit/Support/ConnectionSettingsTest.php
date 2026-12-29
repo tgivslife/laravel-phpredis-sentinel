@@ -73,6 +73,16 @@ final class ConnectionSettingsTest extends TestCase
         $this->assertSame(PHP_INT_MAX, ConnectionSettings::wholeNumber(['retry_attempts' => PHP_INT_MAX], 'retry_attempts', 3));
     }
 
+    public function test_the_highest_database_phpredis_can_select_is_accepted(): void
+    {
+        // With a higher one, its select() returns false, sends nothing and leaves no error.
+        $this->assertSame(2_147_483_647, ConnectionSettings::database(['database' => '2147483647']));
+
+        $this->expectExceptionObject(new SentinelConfigurationException("database must be at most 2147483647, '2147483648' given."));
+
+        ConnectionSettings::database(['database' => '2147483648']);
+    }
+
     public function test_the_host_list_keeps_a_string_or_a_list_of_strings_as_given(): void
     {
         $this->assertSame('s1, s2:26380', ConnectionSettings::hostList(['sentinel_hosts' => 's1, s2:26380']));

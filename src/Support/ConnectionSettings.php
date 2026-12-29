@@ -38,6 +38,11 @@ class ConnectionSettings
     public const int LONGEST_WAIT = 2_147_483_647;
 
     /**
+     * The highest database phpredis can select. With a higher one it sends nothing, and leaves no error.
+     */
+    protected const int HIGHEST_DATABASE = 2_147_483_647;
+
+    /**
      * The Sentinel settings, read on a Sentinel connection itself with the exact case.
      *
      * @var non-empty-list<string>
@@ -130,6 +135,50 @@ class ConnectionSettings
     }
 
     /**
+     * A scheme, the data nodes' `scheme` or `sentinel_scheme`, '' when it is not set.
+     *
+     * With one PHP does not support, every connect would fail as if the server were down.
+     *
+     * @param  array<array-key, mixed>  $config
+     *
+     * @throws SentinelConfigurationException When the setting is not a scalar, or not a transport PHP supports.
+     */
+    public static function scheme(array $config, string $key): string
+    {
+        $scheme = static::string($config, $key, '');
+
+        if ($scheme !== '' && ! in_array($scheme, stream_get_transports(), true)) {
+            throw new SentinelConfigurationException(sprintf(
+                '%s [%s] is not a transport PHP supports; it supports %s.',
+                $key,
+                $scheme,
+                implode(', ', stream_get_transports()),
+            ));
+        }
+
+        return $scheme;
+    }
+
+    /**
+     * The `sentinel_context` setting, null when it is not set.
+     *
+     * @param  array<array-key, mixed>  $config
+     * @return array<array-key, mixed>|null
+     *
+     * @throws SentinelConfigurationException When the setting is not an array.
+     */
+    public static function sentinelContext(array $config): ?array
+    {
+        $context = $config['sentinel_context'] ?? null;
+
+        if ($context !== null && ! is_array($context)) {
+            throw new SentinelConfigurationException(sprintf('sentinel_context must be an array, %s given.', get_debug_type($context)));
+        }
+
+        return $context;
+    }
+
+    /**
      * The `sentinel_username` setting, '' when it is not set.
      *
      * Redis refuses a username with whitespace or a null character (`ACL SETUSER`), so such a one can never
@@ -175,11 +224,26 @@ class ConnectionSettings
      *
      * @param  array<array-key, mixed>  $config  The configuration the client is built from.
      *
-     * @throws SentinelConfigurationException When the setting is not a whole number of 0 or more.
+     * @throws SentinelConfigurationException When the setting is not a whole number of 0 or more, or is one phpredis
+     *                                        cannot select.
      */
     public static function database(array $config): ?int
     {
-        return isset($config['database']) ? static::wholeNumber($config, 'database', 0) : null;
+        if (! isset($config['database'])) {
+            return null;
+        }
+
+        $database = static::wholeNumber($config, 'database', 0);
+
+        if ($database > static::HIGHEST_DATABASE) {
+            throw new SentinelConfigurationException(sprintf(
+                'database must be at most %d, %s given.',
+                static::HIGHEST_DATABASE,
+                static::describe($config['database']),
+            ));
+        }
+
+        return $database;
     }
 
     /**

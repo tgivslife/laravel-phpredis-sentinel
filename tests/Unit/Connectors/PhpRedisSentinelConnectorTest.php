@@ -327,6 +327,8 @@ final class PhpRedisSentinelConnectorTest extends TestCase
             ],
             'retry_delay in seconds' => [['retry_delay' => 0.5], 'retry_delay must be a whole number of milliseconds, 0 or more, 0.5 given.'],
             'database' => [['database' => []], 'database must be a whole number, 0 or more, array given.'],
+            'database above what phpredis can select' => [['database' => 4_294_967_296], 'database must be at most 2147483647, 4294967296 given.'],
+            'scheme' => [['scheme' => ['tls']], 'scheme must be a string, array given.'],
             'password entry' => [['password' => [['ops']]], 'password must be a string, array given.'],
             'username' => [['username' => ['ops'], 'password' => 'secret'], 'username must be a string, array given.'],
             // Read for the master cache key before any sentinel is asked, so refused before it is serialized.
@@ -337,7 +339,132 @@ final class PhpRedisSentinelConnectorTest extends TestCase
                 ['sentinel_username' => 'ops ', 'sentinel_password' => 'secret'],
                 "sentinel_username must not contain whitespace, which no Redis username can, 'ops ' given.",
             ],
+            // The context is serialized for the cache key too, where PHP's own error would not name the setting.
+            'sentinel_context with a closure' => [
+                ['sentinel_context' => ['cafile' => static fn (): string => '/certs/ca.pem']],
+                "sentinel_context must hold only values that can be serialized: Serialization of 'Closure' is not allowed",
+            ],
+            'sentinel_context, a closure' => [
+                ['sentinel_context' => static fn (): array => []], 'sentinel_context must be an array, Closure given.',
+            ],
         ];
+    }
+
+    /**
+     * @return array<string, array{string, array<string, mixed>, array<string, mixed>}>
+     */
+    public static function schemesPhpDoesNotSupport(): array
+    {
+        return [
+            'as in a Redis URL' => ['rediss', ['scheme' => 'rediss'], []],
+            'another case: transports are case-sensitive' => ['TLS', ['scheme' => 'TLS'], []],
+            "in the connection's options" => ['tsl', ['options' => ['scheme' => 'tsl']], []],
+            'in the global options' => ['tsl', [], ['scheme' => 'tsl']],
+        ];
+    }
+
+    /**
+     * PHP's error has the word "socket" in it, so the retry loop would take it for a lost connection.
+     *
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('schemesPhpDoesNotSupport')]
+    public function test_a_scheme_php_does_not_support_is_refused_before_anything_is_contacted(string $scheme, array $settings, array $options): void
+    {
+        try {
+            $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+                ->connect($this->config('s1:26379', $settings), $options);
+
+            $this->fail('Expected the scheme to be refused.');
+        } catch (SentinelConfigurationException $exception) {
+            // The list that follows is the platform's own.
+            $this->assertStringStartsWith("scheme [{$scheme}] is not a transport PHP supports; it supports tcp, ", $exception->getMessage());
+            $this->assertSame(0, $this->discoveries, 'no sentinel is asked');
+            $this->assertSame([], $this->clientHosts, 'no client is built');
+        }
+    }
+
+    /**
+     * A blank line in an env file makes it empty. Laravel would put it before the host, which gives `://10.0.0.9`.
+     */
+    public function test_an_empty_scheme_counts_as_not_set(): void
+    {
+        $connector = $this->connector(['s1:26379' => static fn (): array => ['fd00::1', '6380']]);
+
+        $connector->connect($this->config('s1:26379', ['scheme' => '']), []);
+        $connector->connect($this->config('s1:26379'), ['scheme' => '']);
+
+        foreach ($this->clientConfigs as $client) {
+            $this->assertArrayNotHasKey('scheme', $client);
+            $this->assertSame('fd00::1', $client['host'], 'and an IPv6 address gets no brackets');
+        }
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, array<string, mixed>, string}>
+     */
+    public static function schemesInSeveralPlaces(): array
+    {
+        $own = static fn (mixed $scheme): array => ['scheme' => 'tls', 'options' => ['scheme' => $scheme]];
+
+        return [
+            'empty in the global options' => [['scheme' => 'tls'], ['scheme' => ''], 'tls'],
+            'null in the global options, as an unset env() gives' => [['scheme' => 'tls'], ['scheme' => null], 'tls'],
+            'false in the global options' => [['scheme' => 'tls'], ['scheme' => false], 'tls'],
+            "empty in the connection's options" => [$own(''), [], 'tls'],
+            "null in the connection's options" => [$own(null), [], 'tls'],
+            "false in the connection's options" => [$own(false), [], 'tls'],
+            'empty in both' => [$own(''), ['scheme' => ''], 'tls'],
+            "tls in the global options, empty in the connection's" => [['options' => ['scheme' => '']], ['scheme' => 'tls'], 'tls'],
+            'another scheme still replaces it' => [['scheme' => 'tls'], ['scheme' => 'tcp'], 'tcp'],
+        ];
+    }
+
+    /**
+     * The options are merged over the connection: an empty scheme there would turn its TLS off without a word, and the
+     * password would go out unencrypted.
+     *
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('schemesInSeveralPlaces')]
+    public function test_an_empty_scheme_in_the_options_does_not_turn_tls_off(array $settings, array $options, string $scheme): void
+    {
+        $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+            ->connect($this->config('s1:26379', $settings), $options);
+
+        $this->assertSame($scheme, $this->clientConfigs[0]['scheme'] ?? null);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, array<string, mixed>, int}>
+     */
+    public static function databasesInSeveralPlaces(): array
+    {
+        return [
+            'null in the global options, as an unset env() gives' => [['database' => 2], ['database' => null], 2],
+            "null in the connection's options" => [['database' => 2, 'options' => ['database' => null]], [], 2],
+            'null in both' => [['database' => 2, 'options' => ['database' => null]], ['database' => null], 2],
+            "one in the global options, null in the connection's" => [['options' => ['database' => null]], ['database' => 2], 2],
+            'another database still replaces it' => [['database' => 2], ['database' => 3], 3],
+            'so does 0' => [['database' => 2], ['database' => 0], 0],
+        ];
+    }
+
+    /**
+     * The options are merged over the connection: a null there would leave it on database 0 without a word.
+     *
+     * @param  array<string, mixed>  $settings
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('databasesInSeveralPlaces')]
+    public function test_a_null_database_in_the_options_keeps_the_connections_own(array $settings, array $options, int $database): void
+    {
+        $this->connector(['s1:26379' => static fn (): array => ['10.0.0.9', '6380']])
+            ->connect($this->config('s1:26379', $settings), $options);
+
+        $this->assertSame([['select', $database]], $this->clients[0]->calls);
     }
 
     /**

@@ -72,7 +72,11 @@ class PhpRedisSentinelServiceProvider extends ServiceProvider
             return;
         }
 
-        $client = is_string($client) ? $client : get_debug_type($client);
+        $client = match (true) {
+            $client === '' => 'empty',
+            is_string($client) => $client,
+            default => get_debug_type($client),
+        };
         $wrongClient = ", but database.redis.client is {$client}: set it to phpredis";
 
         foreach (array_filter($redis, is_array(...)) as $name => $entry) {

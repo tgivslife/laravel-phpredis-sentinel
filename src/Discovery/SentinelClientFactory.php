@@ -79,7 +79,7 @@ class SentinelClientFactory
         $timeout = ConnectionSettings::sentinelTimeout($config);
 
         $options = [
-            'host' => static::withScheme($host, ConnectionSettings::string($config, 'sentinel_scheme', '')),
+            'host' => static::withScheme($host, ConnectionSettings::scheme($config, 'sentinel_scheme')),
             'port' => $port,
             'connectTimeout' => $timeout,
             'readTimeout' => $timeout,
@@ -111,23 +111,11 @@ class SentinelClientFactory
 
     /**
      * The host with the scheme before it, an IPv6 address in brackets; unchanged without a scheme.
-     *
-     * With a scheme PHP does not support, RedisSentinel would fail as if the sentinel were down.
-     *
-     * @throws SentinelConfigurationException When the scheme is not a transport PHP supports.
      */
     protected static function withScheme(string $host, string $scheme): string
     {
         if ($scheme === '') {
             return $host;
-        }
-
-        if (! in_array($scheme, stream_get_transports(), true)) {
-            throw new SentinelConfigurationException(sprintf(
-                'sentinel_scheme [%s] is not a transport PHP supports; it supports %s.',
-                $scheme,
-                implode(', ', stream_get_transports()),
-            ));
         }
 
         return $scheme.'://'.(str_contains($host, ':') ? "[{$host}]" : $host);
@@ -144,14 +132,10 @@ class SentinelClientFactory
      */
     protected static function sslContext(array $config): ?array
     {
-        $context = $config['sentinel_context'] ?? null;
+        $context = ConnectionSettings::sentinelContext($config);
 
         if ($context === null) {
             return null;
-        }
-
-        if (! is_array($context)) {
-            throw new SentinelConfigurationException(sprintf('sentinel_context must be an array, %s given.', get_debug_type($context)));
         }
 
         foreach (['ssl', 'stream'] as $key) {

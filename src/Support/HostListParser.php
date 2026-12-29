@@ -74,6 +74,14 @@ readonly class HostListParser
      */
     protected function parseHost(string $segment): array
     {
+        // No host holds either: it would only fail when connecting, as if the server were down.
+        if (preg_match('/[\s,]/', $segment) === 1) {
+            throw new SentinelConfigurationException(
+                "Malformed host [{$segment}] in {$this->source} - it must not hold whitespace or a comma:"
+                .' separate the hosts with commas in a string, or give each an entry of its own in an array.'
+            );
+        }
+
         if (str_starts_with($segment, '[')) {
             $close = strpos($segment, ']');
 

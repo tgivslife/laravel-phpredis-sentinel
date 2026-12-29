@@ -71,8 +71,8 @@ class MasterResolver
      * @param  list<array{0: string, 1: int}>  $hosts  The sentinels, parsed.
      * @param  array<string, mixed>  $config
      *
-     * @throws SentinelConfigurationException When a credential or the scheme is not a scalar, or the username holds
-     *                                        whitespace.
+     * @throws SentinelConfigurationException When a credential or the scheme is not a scalar, the username holds
+     *                                        whitespace, or the context is not an array that can be serialized.
      */
     public static function cacheKey(string $service, array $hosts, array $config): string
     {
@@ -80,12 +80,32 @@ class MasterResolver
             ConnectionSettings::sentinelUsername($config),
             ConnectionSettings::string($config, 'sentinel_password', ''),
             ConnectionSettings::string($config, 'sentinel_scheme', ''),
-            $config['sentinel_context'] ?? null,
+            static::serializedContext($config),
         ]));
 
         return $service
             .'|'.implode(',', array_map(static fn (array $host): string => "{$host[0]}:{$host[1]}", $hosts))
             .'|'.$access;
+    }
+
+    /**
+     * `sentinel_context` as text, for the cache key. PHP's own error, for a closure in it, would not name the setting.
+     *
+     * @param  array<string, mixed>  $config
+     *
+     * @throws SentinelConfigurationException When the context is not an array, or cannot be serialized.
+     */
+    protected static function serializedContext(array $config): string
+    {
+        $context = ConnectionSettings::sentinelContext($config);
+
+        try {
+            return serialize($context);
+        } catch (Throwable $exception) {
+            throw new SentinelConfigurationException(
+                "sentinel_context must hold only values that can be serialized: {$exception->getMessage()}", previous: $exception,
+            );
+        }
     }
 
     /**

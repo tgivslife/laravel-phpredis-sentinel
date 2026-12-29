@@ -107,6 +107,38 @@ final class HostListParserTest extends TestCase
         ];
     }
 
+    /**
+     * @param  string|list<string>  $hosts
+     */
+    #[DataProvider('entriesWithWhitespaceOrAComma')]
+    public function test_an_entry_with_whitespace_or_a_comma_is_refused(string|array $hosts, string $entry): void
+    {
+        // No host name holds either; taken for one, it would read as a sentinel that is down.
+        $this->expectExceptionObject(new SentinelConfigurationException(
+            "Malformed host [{$entry}] in sentinel_hosts - it must not hold whitespace or a comma:"
+            .' separate the hosts with commas in a string, or give each an entry of its own in an array.'
+        ));
+
+        $this->sentinelHosts()->parseHosts($hosts);
+    }
+
+    /**
+     * @return array<string, array{string|list<string>, string}>
+     */
+    public static function entriesWithWhitespaceOrAComma(): array
+    {
+        return [
+            'space before the port' => ['10.0.0.1 :26379', '10.0.0.1 :26379'],
+            'space after the colon' => ['10.0.0.1: 26379', '10.0.0.1: 26379'],
+            'hosts separated by a space' => ['10.0.0.1, 10.0.0.2 10.0.0.3', '10.0.0.2 10.0.0.3'],
+            'hosts separated by a line break' => ["10.0.0.1\n10.0.0.2", "10.0.0.1\n10.0.0.2"],
+            'space inside brackets' => ['[redis sentinel]:26379', '[redis sentinel]:26379'],
+            'space in a zone ID' => ['fe80::1%eth 0', 'fe80::1%eth 0'],
+            'a whole list as one entry' => [['10.0.0.1,10.0.0.2'], '10.0.0.1,10.0.0.2'],
+            'a whole list with ports as one entry' => [['10.0.0.1:26379,10.0.0.2:26379'], '10.0.0.1:26379,10.0.0.2:26379'],
+        ];
+    }
+
     #[DataProvider('bracketTails')]
     public function test_a_closing_bracket_can_only_be_followed_by_a_port(string $entry, string $message): void
     {
