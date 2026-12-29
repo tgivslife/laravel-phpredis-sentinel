@@ -36,7 +36,8 @@ final class UnreachableMasterTest extends IntegrationTestCase
         }
 
         $this->expectException(SentinelFailoverException::class);
-        $this->expectExceptionMessage('for service [elsewhere] can be used: 224.0.0.1:6379 (Network is unreachable)');
+        // Without the "is" on musl, the C library of Alpine.
+        $this->expectExceptionMessageMatches('/for service \[elsewhere\] can be used: 224\.0\.0\.1:6379 \(Network (is )?unreachable\)/');
 
         $this->sentinelConnection(['sentinel_service' => self::SERVICE]);
     }
