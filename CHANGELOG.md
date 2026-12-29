@@ -4,7 +4,7 @@ All notable changes to this package are documented in this file.
 
 ## Unreleased
 
-The first version, for PHP 8.3 to 8.6, Laravel 13.46 and later, and phpredis 6.3 and later.
+The first version, for PHP 8.3 to 8.6, Laravel 13 from 13.46 on, and phpredis 6 from 6.3 on.
 
 - A connection in `config/database.php` goes through Sentinel when it has `sentinel_hosts`. Other connections and Redis Clusters use Laravel's own connector.
 - Commands, scans, transactions, pipelines, blocking pops and subscriptions find the new master after a failover and carry on, within a limited number of retries and a deadline.
